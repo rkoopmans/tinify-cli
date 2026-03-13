@@ -1,5 +1,6 @@
 import { stat, readdir } from "fs/promises";
 import { join, extname, resolve, relative, basename } from "path";
+import type { UI } from "./ui";
 
 const SUPPORTED_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".webp", ".avif"]);
 
@@ -26,15 +27,16 @@ async function walkDir(dir: string): Promise<string[]> {
   return results;
 }
 
-export async function resolveFiles(inputs: string[]): Promise<ResolvedFile[]> {
+export async function resolveFiles(inputs: string[], ui?: UI): Promise<ResolvedFile[]> {
   const files: ResolvedFile[] = [];
+  const warn = (msg: string) => ui ? ui.error(msg) : console.error(msg);
 
   for (const input of inputs) {
     const absPath = resolve(input);
     const info = await stat(absPath).catch(() => null);
 
     if (!info) {
-      console.error(`tinify: not found: ${input}`);
+      warn(`tinify: not found: ${input}`);
       continue;
     }
 
@@ -47,7 +49,7 @@ export async function resolveFiles(inputs: string[]): Promise<ResolvedFile[]> {
       if (isSupportedImage(absPath)) {
         files.push({ filePath: absPath, relativePath: basename(absPath) });
       } else {
-        console.error(`tinify: unsupported format: ${input}`);
+        warn(`tinify: unsupported format: ${input}`);
       }
     }
   }

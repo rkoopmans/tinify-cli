@@ -79,9 +79,14 @@ describe("parseArgs", () => {
     expect(result.output).toBe("s3://bucket/path");
   });
 
-  test("--pretty sets pretty=true, default false", () => {
-    expect(parseArgs(["bun", "tinify", "img.png"]).pretty).toBe(false);
-    expect(parseArgs(["bun", "tinify", "img.png", "--pretty"]).pretty).toBe(true);
+  test("--json sets json=true, default false", () => {
+    expect(parseArgs(["bun", "tinify", "img.png"]).json).toBe(false);
+    expect(parseArgs(["bun", "tinify", "img.png", "--json"]).json).toBe(true);
+  });
+
+  test("--no-progress sets noProgress=true, default false", () => {
+    expect(parseArgs(["bun", "tinify", "img.png"]).noProgress).toBe(false);
+    expect(parseArgs(["bun", "tinify", "img.png", "--no-progress"]).noProgress).toBe(true);
   });
 
   test("--resize=800x600", () => {
@@ -120,13 +125,14 @@ describe("parseArgs", () => {
   test("combined flags", () => {
     const result = parseArgs([
       "bun", "tinify", "a.png", "b.jpg",
-      "--convert=webp", "--output=out/", "--pretty",
+      "--convert=webp", "--output=out/", "--json", "--no-progress",
       "--resize=800x600", "--method=fit",
     ]);
     expect(result.positional).toEqual(["a.png", "b.jpg"]);
     expect(result.convert).toBe("webp");
     expect(result.output).toBe("out/");
-    expect(result.pretty).toBe(true);
+    expect(result.json).toBe(true);
+    expect(result.noProgress).toBe(true);
     expect(result.resize).toBe("800x600");
     expect(result.method).toBe("fit");
   });

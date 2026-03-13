@@ -4,6 +4,7 @@ import tinify from "tinify";
 import { getApiKey, setApiKey } from "./config";
 import { resolveFiles } from "./files";
 import { compressFiles, type CompressOptions, type ResizeOptions } from "./compress";
+import { createUI, isTTY } from "./ui";
 import { mkdirSync } from "fs";
 import pkg from "../package.json";
 
@@ -29,7 +30,8 @@ Resize:
 Options:
   --convert=<fmt>   Convert to format (see above)
   --output=<path>   Output directory or s3://bucket/path
-  --pretty          Human-readable output (default: JSON)
+  --json            Force JSON output (default in non-TTY)
+  --no-progress     Disable progress bar
   --version, -V     Show version
   --help            Show this help
 
@@ -66,7 +68,8 @@ export function parseArgs(argv: string[]) {
   let output: string | undefined;
   let help = false;
   let version = false;
-  let pretty = false;
+  let json = false;
+  let noProgress = false;
   let configKey: string | undefined;
   let isConfig = false;
   let resize: string | undefined;
@@ -81,8 +84,10 @@ export function parseArgs(argv: string[]) {
       convert = arg.slice("--convert=".length);
     } else if (arg.startsWith("--output=")) {
       output = arg.slice("--output=".length);
-    } else if (arg === "--pretty") {
-      pretty = true;
+    } else if (arg === "--json") {
+      json = true;
+    } else if (arg === "--no-progress") {
+      noProgress = true;
     } else if (arg.startsWith("--resize=")) {
       resize = arg.slice("--resize=".length);
     } else if (arg.startsWith("--method=")) {
@@ -102,11 +107,11 @@ export function parseArgs(argv: string[]) {
     }
   }
 
-  return { positional, convert, output, pretty, help, version, isConfig, configKey, resize, method };
+  return { positional, convert, output, json, noProgress, help, version, isConfig, configKey, resize, method };
 }
 
 async function main() {
-  const { positional, convert, output, pretty, help, version, isConfig, configKey, resize, method } = parseArgs(process.argv);
+  const { positional, convert, output, json, noProgress, help, version, isConfig, configKey, resize, method } = parseArgs(process.argv);
 
   if (version) {
     console.log(pkg.version);
@@ -153,7 +158,10 @@ async function main() {
 
   const files = await resolveFiles(positional);
 
-  const options: CompressOptions = { pretty };
+  const mode = json ? "json" : isTTY() ? "tui" : "json";
+  const ui = createUI(mode, { progress: !noProgress });
+
+  const options: CompressOptions = { ui };
   if (convert) options.convert = convert as CompressOptions["convert"];
 
   if (resize) {

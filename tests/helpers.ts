@@ -2,15 +2,26 @@ import { mock, spyOn } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
+import type { UI } from "../src/ui";
 
 export function makeTinifyMock() {
-  const _meta = { location: mock(() => Promise.resolve("https://example.com/file.png")) };
-  const _result = { extension: mock(() => Promise.resolve("webp")) };
+  const _meta = {
+    location: mock(() => Promise.resolve("https://example.com/file.png")),
+    width: mock(() => Promise.resolve(800)),
+    height: mock(() => Promise.resolve(600)),
+  };
+  const _result = {
+    extension: mock(() => Promise.resolve("webp")),
+    toFile: mock((_path: string) => Promise.resolve()),
+    size: mock(() => Promise.resolve(1000)),
+    width: mock(() => Promise.resolve(800)),
+    height: mock(() => Promise.resolve(600)),
+    mediaType: mock(() => Promise.resolve("image/png")),
+  };
   const _source = {
     convert: mock(() => _source),
     resize: mock(() => _source),
     result: mock(() => _result),
-    toFile: mock((_path: string) => Promise.resolve()),
     store: mock(() => _meta),
   };
   const tinifyMock = {
@@ -40,6 +51,16 @@ export function tempDir(): string {
 
 export function cleanDir(dir: string) {
   rmSync(dir, { recursive: true, force: true });
+}
+
+export function mockUI(): UI {
+  return {
+    start: mock(() => {}),
+    onFileComplete: mock(() => {}),
+    onFileError: mock(() => {}),
+    finish: mock(() => {}),
+    error: mock(() => {}),
+  };
 }
 
 export function touchFile(dir: string, name: string) {
