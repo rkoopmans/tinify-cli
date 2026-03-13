@@ -1,13 +1,21 @@
 import tinify from "tinify";
-import { stat } from "fs/promises";
+import { stat, mkdir } from "fs/promises";
 import { basename, dirname, extname, join } from "path";
+import type { ResolvedFile } from "./files";
 
 type ConvertFormat = "best" | "webp" | "avif" | "jpeg";
+
+export interface ResizeOptions {
+  method: "fit" | "cover" | "scale" | "thumb";
+  width?: number;
+  height?: number;
+}
 
 export interface CompressOptions {
   convert?: ConvertFormat;
   output?: string;
   pretty?: boolean;
+  resize?: ResizeOptions;
 }
 
 export interface CompressResult {
@@ -16,18 +24,21 @@ export interface CompressResult {
   originalSize: number;
   newSize: number | null;
   savings: number;
+  width?: number;
+  height?: number;
 }
 
-function formatBytes(bytes: number): string {
-  if (bytes >= 1_000_000) return (bytes / 1_000_000).toFixed(1) + " MB";
-  if (bytes >= 1_000) return (bytes / 1_000).toFixed(0) + " KB";
+export function formatBytes(bytes: number): string {
+  if (bytes >= 1_048_576) return (bytes / 1_048_576).toFixed(1) + " MB";
+  if (bytes >= 1_024) return (bytes / 1_024).toFixed(0) + " KB";
   return bytes + " B";
 }
 
 async function compressFile(
-  filePath: string,
+  file: ResolvedFile,
   options: CompressOptions
 ): Promise<CompressResult> {
+  const { filePath, relativePath } = file;
   const originalSize = (await stat(filePath)).size;
   let source = tinify.fromFile(filePath);
 
@@ -41,6 +52,10 @@ async function compressFile(
     source = source.convert({ type });
   }
 
+  if (options.resize) {
+    source = source.resize(options.resize as any);
+  }
+
   let outputPath: string;
 
   if (isS3) {
@@ -52,7 +67,7 @@ async function compressFile(
       );
     }
     const fullS3Path = s3Path.endsWith("/")
-      ? s3Path + basename(filePath)
+      ? s3Path + relativePath
       : s3Path;
 
     const meta = source.store({
@@ -72,10 +87,19 @@ async function compressFile(
     const result = source.result();
     const ext = await result.extension();
     const name = basename(filePath, extname(filePath));
-    const dir = options.output || dirname(filePath);
-    outputPath = join(dir, `${name}.${ext}`);
+    if (options.output) {
+      const relDir = dirname(relativePath);
+      const dir = relDir === "." ? options.output : join(options.output, relDir);
+      await mkdir(dir, { recursive: true });
+      outputPath = join(dir, `${name}.${ext}`);
+    } else {
+      outputPath = join(dirname(filePath), `${name}.${ext}`);
+    }
   } else if (options.output) {
-    outputPath = join(options.output, basename(filePath));
+    const relDir = dirname(relativePath);
+    const dir = relDir === "." ? options.output : join(options.output, relDir);
+    await mkdir(dir, { recursive: true });
+    outputPath = join(dir, basename(filePath));
   } else {
     outputPath = filePath;
   }
@@ -85,12 +109,18 @@ async function compressFile(
   const newSize = (await stat(outputPath)).size;
   const savings = originalSize > 0 ? ((originalSize - newSize) / originalSize) * 100 : 0;
 
-  return { input: filePath, output: outputPath, originalSize, newSize, savings };
+  const result: CompressResult = { input: filePath, output: outputPath, originalSize, newSize, savings };
+  if (options.resize) {
+    if (options.resize.width) result.width = options.resize.width;
+    if (options.resize.height) result.height = options.resize.height;
+  }
+  return result;
 }
 
 function printPretty(results: CompressResult[], options: CompressOptions) {
   const isS3 = options.output?.startsWith("s3://");
   const isConvert = !!options.convert;
+  const isResize = !!options.resize;
   let totalOriginal = 0;
   let totalNew = 0;
 
@@ -117,6 +147,10 @@ function printPretty(results: CompressResult[], options: CompressOptions) {
 
   if (isS3) {
     console.log(`\n  ✓ ${count} ${img} uploaded`);
+  } else if (isResize && isConvert) {
+    console.log(`\n  ✓ ${count} ${img} resized and converted`);
+  } else if (isResize) {
+    console.log(`\n  ✓ ${count} ${img} resized`);
   } else if (isConvert) {
     console.log(`\n  ✓ ${count} ${img} converted`);
   } else {
@@ -128,7 +162,7 @@ function printPretty(results: CompressResult[], options: CompressOptions) {
 }
 
 export async function compressFiles(
-  files: string[],
+  files: ResolvedFile[],
   options: CompressOptions
 ): Promise<void> {
   const concurrency = 5;

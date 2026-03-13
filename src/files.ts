@@ -1,10 +1,15 @@
 import { stat, readdir } from "fs/promises";
-import { join, extname, resolve } from "path";
+import { join, extname, resolve, relative, basename } from "path";
 
 const SUPPORTED_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".webp", ".avif"]);
 
 function isSupportedImage(filePath: string): boolean {
   return SUPPORTED_EXTENSIONS.has(extname(filePath).toLowerCase());
+}
+
+export interface ResolvedFile {
+  filePath: string;
+  relativePath: string;
 }
 
 async function walkDir(dir: string): Promise<string[]> {
@@ -21,31 +26,34 @@ async function walkDir(dir: string): Promise<string[]> {
   return results;
 }
 
-export async function resolveFiles(inputs: string[]): Promise<string[]> {
-  const files: string[] = [];
+export async function resolveFiles(inputs: string[]): Promise<ResolvedFile[]> {
+  const files: ResolvedFile[] = [];
 
   for (const input of inputs) {
     const absPath = resolve(input);
     const info = await stat(absPath).catch(() => null);
 
     if (!info) {
-      console.error(`Not found: ${input}`);
+      console.error(`tinify: not found: ${input}`);
       continue;
     }
 
     if (info.isDirectory()) {
-      files.push(...(await walkDir(absPath)));
+      const found = await walkDir(absPath);
+      for (const f of found) {
+        files.push({ filePath: f, relativePath: relative(absPath, f) });
+      }
     } else if (info.isFile()) {
       if (isSupportedImage(absPath)) {
-        files.push(absPath);
+        files.push({ filePath: absPath, relativePath: basename(absPath) });
       } else {
-        console.error(`Unsupported format: ${input}`);
+        console.error(`tinify: unsupported format: ${input}`);
       }
     }
   }
 
   if (files.length === 0) {
-    console.error("No valid image files found.");
+    console.error("tinify: no valid image files found");
     process.exit(1);
   }
 
