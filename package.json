@@ -1,0 +1,18 @@
+{
+  "name": "tinycli",
+  "module": "src/index.ts",
+  "type": "module",
+  "private": true,
+  "bin": {
+    "tinify": "src/index.ts"
+  },
+  "devDependencies": {
+    "@types/bun": "latest"
+  },
+  "peerDependencies": {
+    "typescript": "^5"
+  },
+  "dependencies": {
+    "tinify": "^1.8.2"
+  }
+}
