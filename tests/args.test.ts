@@ -105,10 +105,30 @@ describe("parseArgs", () => {
     expect(result.configKey).toBe("abc123");
   });
 
-  test("register exits with error", () => {
-    expect(() => parseArgs(["bun", "tinify", "register"])).toThrow("EXIT");
-    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining("tinypng.com/developers"));
-    expect(exitSpy).toHaveBeenCalledWith(1);
+  test("register sets isRegister=true", () => {
+    const result = parseArgs(["bun", "tinify", "register"]);
+    expect(result.isRegister).toBe(true);
+  });
+
+  test("register with --email and --name", () => {
+    const result = parseArgs(["bun", "tinify", "register", "--email=test@example.com", "--name=Test"]);
+    expect(result.isRegister).toBe(true);
+    expect(result.email).toBe("test@example.com");
+    expect(result.name).toBe("Test");
+  });
+
+  test("--dry-run sets dryRun=true, default false", () => {
+    expect(parseArgs(["bun", "tinify", "img.png"]).dryRun).toBe(false);
+    expect(parseArgs(["bun", "tinify", "img.png", "--dry-run"]).dryRun).toBe(true);
+  });
+
+  test("--verbose sets verbose=true, default false", () => {
+    expect(parseArgs(["bun", "tinify", "img.png"]).verbose).toBe(false);
+    expect(parseArgs(["bun", "tinify", "img.png", "--verbose"]).verbose).toBe(true);
+  });
+
+  test("-v sets verbose=true", () => {
+    expect(parseArgs(["bun", "tinify", "img.png", "-v"]).verbose).toBe(true);
   });
 
   test("unknown option exits with error", () => {

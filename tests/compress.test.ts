@@ -60,17 +60,17 @@ describe("compressFile (via compressFiles)", () => {
       writeFileSync(outPath, Buffer.alloc(3000));
     });
 
-    const results = await compressFiles([file], { ui });
+    const { results } = await compressFiles([file], { ui });
     expect(tinifyMock.default.fromFile).toHaveBeenCalledWith(file.filePath);
     expect(tinifyMock._result.toFile).toHaveBeenCalledWith(file.filePath);
 
-    expect(results[0].input.size).toBe(5000);
-    expect(results[0].input.type).toBe("image/png");
-    expect(results[0].output.size).toBe(3000);
-    expect(results[0].output.type).toBe("image/png");
-    expect(results[0].output.width).toBe(800);
-    expect(results[0].output.height).toBe(600);
-    expect(results[0].relativePath).toBe("photo.png");
+    expect(results[0]!.input.size).toBe(5000);
+    expect(results[0]!.input.type).toBe("image/png");
+    expect(results[0]!.output.size).toBe(3000);
+    expect(results[0]!.output.type).toBe("image/png");
+    expect(results[0]!.output.width).toBe(800);
+    expect(results[0]!.output.height).toBe(600);
+    expect(results[0]!.relativePath).toBe("photo.png");
   });
 
   test("--convert calls source.convert with correct type", async () => {
@@ -129,11 +129,11 @@ describe("compressFile (via compressFiles)", () => {
     tinifyMock._result.height.mockImplementation(() => Promise.resolve(600));
 
     const resize = { method: "fit" as const, width: 800, height: 600 };
-    const results = await compressFiles([file], { ui, resize });
+    const { results } = await compressFiles([file], { ui, resize });
     expect(tinifyMock._source.resize).toHaveBeenCalledWith(resize);
 
-    expect(results[0].output.width).toBe(800);
-    expect(results[0].output.height).toBe(600);
+    expect(results[0]!.output.width).toBe(800);
+    expect(results[0]!.output.height).toBe(600);
   });
 
   test("--resize + --convert chains both", async () => {
@@ -159,7 +159,7 @@ describe("compressFile (via compressFiles)", () => {
     process.env.AWS_SECRET_ACCESS_KEY = "SECRET";
     process.env.AWS_REGION = "eu-west-1";
 
-    const results = await compressFiles([file], { ui, output: "s3://mybucket/images/" });
+    const { results } = await compressFiles([file], { ui, output: "s3://mybucket/images/" });
 
     expect(tinifyMock._source.store).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -171,23 +171,25 @@ describe("compressFile (via compressFiles)", () => {
       })
     );
 
-    expect(results[0].output.size).toBeNull();
+    expect(results[0]!.output.size).toBeNull();
 
     process.env.AWS_ACCESS_KEY_ID = origEnv.AWS_ACCESS_KEY_ID;
     process.env.AWS_SECRET_ACCESS_KEY = origEnv.AWS_SECRET_ACCESS_KEY;
     process.env.AWS_REGION = origEnv.AWS_REGION;
   });
 
-  test("S3 — throws on missing AWS creds", async () => {
+  test("S3 — missing AWS creds is a per-file failure, not a batch throw", async () => {
     const file = makeFile("photo.png", 1000);
     const origKey = process.env.AWS_ACCESS_KEY_ID;
     const origSecret = process.env.AWS_SECRET_ACCESS_KEY;
     delete process.env.AWS_ACCESS_KEY_ID;
     delete process.env.AWS_SECRET_ACCESS_KEY;
 
-    await expect(compressFiles([file], { ui, output: "s3://bucket/path/" })).rejects.toThrow(
-      "AWS_ACCESS_KEY_ID"
-    );
+    const { results, failures } = await compressFiles([file], { ui, output: "s3://bucket/path/" });
+    expect(results).toHaveLength(0);
+    expect(failures).toHaveLength(1);
+    expect(failures[0]!.message).toContain("AWS_ACCESS_KEY_ID");
+    expect(ui.onFileError).toHaveBeenCalledTimes(1);
 
     process.env.AWS_ACCESS_KEY_ID = origKey;
     process.env.AWS_SECRET_ACCESS_KEY = origSecret;
@@ -201,8 +203,8 @@ describe("compressFile (via compressFiles)", () => {
     const jpg = makeFile("photo.jpg", 1000);
     const webp = makeFile("photo.webp", 1000);
 
-    const results1 = await compressFiles([jpg], { ui });
-    expect(results1[0].input.type).toBe("image/jpeg");
+    const { results: results1 } = await compressFiles([jpg], { ui });
+    expect(results1[0]!.input.type).toBe("image/jpeg");
 
     resetMocks();
     tinifyMock._result.size.mockImplementation(() => Promise.resolve(500));
@@ -210,8 +212,8 @@ describe("compressFile (via compressFiles)", () => {
     tinifyMock._result.toFile.mockImplementation(async (outPath: string) => {
       writeFileSync(outPath, Buffer.alloc(500));
     });
-    const results2 = await compressFiles([webp], { ui: mockUI() });
-    expect(results2[0].input.type).toBe("image/webp");
+    const { results: results2 } = await compressFiles([webp], { ui: mockUI() });
+    expect(results2[0]!.input.type).toBe("image/webp");
   });
 });
 
@@ -243,9 +245,9 @@ describe("compressFiles output", () => {
   test("returns CompressResult array", async () => {
     const file = makeFile("photo.png", 2000);
 
-    const results = await compressFiles([file], { ui });
+    const { results } = await compressFiles([file], { ui });
     expect(Array.isArray(results)).toBe(true);
-    expect(results[0].path).toBe(file.filePath);
+    expect(results[0]!.path).toBe(file.filePath);
   });
 
   test("calls ui.start, onFileComplete, and finish", async () => {
@@ -316,9 +318,177 @@ describe("compressFiles output", () => {
       return makeFile(`photo${i}.png`, 100);
     });
 
-    const results = await compressFiles(files, { ui });
+    const { results } = await compressFiles(files, { ui });
     expect(tinifyMock.default.fromFile).toHaveBeenCalledTimes(6);
     expect(results).toHaveLength(6);
+  });
+});
+
+describe("dry-run", () => {
+  let dir: string;
+  let ui: ReturnType<typeof mockUI>;
+
+  beforeEach(() => {
+    dir = tempDir();
+    ui = mockUI();
+    resetMocks();
+  });
+
+  afterEach(() => {
+    cleanDir(dir);
+  });
+
+  function makeFile(name: string, size: number): ResolvedFile {
+    const filePath = join(dir, name);
+    createFile(filePath, size);
+    return { filePath, relativePath: name };
+  }
+
+  test("dry-run does not call tinify API", async () => {
+    const file = makeFile("photo.png", 5000);
+    const { results } = await compressFiles([file], { ui, dryRun: true });
+
+    expect(tinifyMock.default.fromFile).not.toHaveBeenCalled();
+    expect(results[0]!.input.size).toBe(5000);
+    expect(results[0]!.output.size).toBeNull();
+  });
+
+  test("dry-run returns correct input metadata", async () => {
+    const file = makeFile("image.jpg", 3000);
+    const { results } = await compressFiles([file], { ui, dryRun: true });
+
+    expect(results[0]!.input.type).toBe("image/jpeg");
+    expect(results[0]!.relativePath).toBe("image.jpg");
+    expect(results[0]!.output).toEqual({ size: null, type: null, width: null, height: null });
+  });
+
+  test("dry-run calls ui.finish with dryRun option", async () => {
+    const file = makeFile("photo.png", 1000);
+    await compressFiles([file], { ui, dryRun: true });
+
+    expect(ui.finish).toHaveBeenCalledTimes(1);
+    const [, options] = (ui.finish as any).mock.calls[0];
+    expect(options.dryRun).toBe(true);
+  });
+});
+
+describe("verbose", () => {
+  let dir: string;
+  let ui: ReturnType<typeof mockUI>;
+
+  beforeEach(() => {
+    dir = tempDir();
+    ui = mockUI();
+    resetMocks();
+    tinifyMock._result.size.mockImplementation(() => Promise.resolve(3000));
+    tinifyMock._result.mediaType.mockImplementation(() => Promise.resolve("image/png"));
+    tinifyMock._result.toFile.mockImplementation(async () => {});
+  });
+
+  afterEach(() => {
+    cleanDir(dir);
+  });
+
+  function makeFile(name: string, size: number): ResolvedFile {
+    const filePath = join(dir, name);
+    createFile(filePath, size);
+    return { filePath, relativePath: name };
+  }
+
+  test("verbose is called with upload and completion messages", async () => {
+    const file = makeFile("photo.png", 5000);
+    await compressFiles([file], { ui });
+
+    expect(ui.verbose).toHaveBeenCalledWith(expect.stringContaining("Uploading photo.png"));
+    expect(ui.verbose).toHaveBeenCalledWith(expect.stringContaining("Completed photo.png"));
+  });
+
+  test("verbose is called with convert message", async () => {
+    const file = makeFile("photo.png", 1000);
+    tinifyMock._result.extension.mockImplementation(() => Promise.resolve("webp"));
+
+    await compressFiles([file], { ui, convert: "webp" });
+    expect(ui.verbose).toHaveBeenCalledWith(expect.stringContaining("Converting photo.png to webp"));
+  });
+
+  test("verbose is called with resize message", async () => {
+    const file = makeFile("photo.png", 1000);
+    await compressFiles([file], { ui, resize: { method: "fit", width: 800, height: 600 } });
+    expect(ui.verbose).toHaveBeenCalledWith(expect.stringContaining("Resizing photo.png: fit 800x600"));
+  });
+});
+
+describe("per-file error isolation", () => {
+  let dir: string;
+  let ui: ReturnType<typeof mockUI>;
+
+  beforeEach(() => {
+    dir = tempDir();
+    ui = mockUI();
+    resetMocks();
+    tinifyMock._result.size.mockImplementation(() => Promise.resolve(1500));
+    tinifyMock._result.mediaType.mockImplementation(() => Promise.resolve("image/png"));
+    tinifyMock._result.toFile.mockImplementation(async (outPath: string) => {
+      writeFileSync(outPath, Buffer.alloc(1500));
+    });
+    tinifyMock.default.fromFile.mockImplementation(() => tinifyMock._source as any);
+  });
+
+  afterEach(() => {
+    // Restore the shared fromFile mock so per-test overrides don't leak.
+    tinifyMock.default.fromFile.mockImplementation(() => tinifyMock._source as any);
+    cleanDir(dir);
+  });
+
+  function makeFile(name: string, size: number): ResolvedFile {
+    const filePath = join(dir, name);
+    createFile(filePath, size);
+    return { filePath, relativePath: name };
+  }
+
+  test("one file throws → onFileError called, others complete, results only successes", async () => {
+    const good = makeFile("good.png", 1000);
+    const bad = makeFile("bad.png", 1000);
+    tinifyMock.default.fromFile.mockImplementation((p?: string) => {
+      if (p === bad.filePath) throw new Error("boom");
+      return tinifyMock._source as any;
+    });
+
+    const { results, failures } = await compressFiles([good, bad], { ui });
+
+    expect(results).toHaveLength(1);
+    expect(results[0]!.relativePath).toBe("good.png");
+    expect(failures).toEqual([{ path: "bad.png", message: "boom" }]);
+    expect(ui.onFileError).toHaveBeenCalledTimes(1);
+    expect(ui.onFileComplete).toHaveBeenCalledTimes(1);
+  });
+
+  test("all files fail → results empty, failures recorded, no throw", async () => {
+    const a = makeFile("a.png", 1000);
+    const b = makeFile("b.png", 1000);
+    tinifyMock.default.fromFile.mockImplementation(() => {
+      throw new Error("nope");
+    });
+
+    const { results, failures } = await compressFiles([a, b], { ui });
+
+    expect(results).toHaveLength(0);
+    expect(failures).toHaveLength(2);
+  });
+
+  test("mixed success/failure → finish summary reflects successes only", async () => {
+    const good = makeFile("good.png", 2000);
+    const bad = makeFile("bad.png", 2000);
+    tinifyMock.default.fromFile.mockImplementation((p?: string) => {
+      if (p === bad.filePath) throw new Error("boom");
+      return tinifyMock._source as any;
+    });
+
+    await compressFiles([good, bad], { ui });
+
+    const [finishResults] = (ui.finish as any).mock.calls[0];
+    expect(finishResults).toHaveLength(1);
+    expect(finishResults[0].relativePath).toBe("good.png");
   });
 });
 

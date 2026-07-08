@@ -27,7 +27,7 @@ export function makeTinifyMock() {
   const tinifyMock = {
     default: {
       key: "",
-      fromFile: mock(() => _source),
+      fromFile: mock((_path?: string) => _source),
     },
     _source,
     _result,
@@ -60,6 +60,7 @@ export function mockUI(): UI {
     onFileError: mock(() => {}),
     finish: mock(() => {}),
     error: mock(() => {}),
+    verbose: mock(() => {}),
   };
 }
 
