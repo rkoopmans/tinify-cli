@@ -1,0 +1,224 @@
+# tinify
+
+Compress and convert images from the command line, using the [Tinify API](https://tinypng.com/developers).
+
+Supports `.png`, `.jpg`, `.jpeg`, `.webp`, `.avif` and `jxl`.
+
+## Install
+
+You need [Bun](https://bun.sh) installed. If you don't have it:
+
+```bash
+curl -fsSL https://bun.sh/install | bash
+```
+
+Then build and install `tinify`:
+
+```bash
+git clone https://github.com/tinify/tinify-cli.git
+cd tinify-cli
+bun install
+make build
+sudo mv dist/tinify /usr/local/bin/tinify
+```
+
+Check that it worked:
+
+```bash
+tinify --version
+```
+
+That prints a version number. If you get `command not found`, `/usr/local/bin` is not on your `PATH`. Either add it, or put the binary somewhere that already is:
+
+```bash
+mkdir -p ~/.local/bin
+mv dist/tinify ~/.local/bin/tinify
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
+source ~/.zshrc
+```
+
+## Get an API key
+
+Create a free key at [tinypng.com/developers](https://tinypng.com/developers). It covers 500 compressions per month.
+
+Save it once:
+
+```bash
+tinify config --key=YOUR_KEY
+```
+
+This writes `~/.config/tinify/config.json`. You only do it once.
+
+To check everything is wired up without spending a compression, run a dry run on any image:
+
+```bash
+tinify photo.png --dry-run
+```
+
+## Compressing images
+
+### One image
+
+```bash
+tinify photo.png
+```
+
+**This overwrites `photo.png` in place.** Keep a copy if you need the original.
+
+### Several images
+
+```bash
+tinify logo.png header.jpg icon.webp
+```
+
+### Every image in a folder
+
+```bash
+tinify ./images
+```
+
+Subfolders are included. Files that aren't a supported image are skipped.
+
+### Without overwriting the originals
+
+Use `--output` to write results to a different folder. The originals are left untouched.
+
+```bash
+tinify ./images --output=./compressed
+```
+
+Folder structure is preserved, so `images/icons/logo.png` becomes `compressed/icons/logo.png`.
+
+## Converting formats
+
+`--convert` writes a new file next to the original, with the new extension. **The original file stays where it is.**
+
+```bash
+tinify photo.png --convert=webp
+```
+
+That gives you `photo.png` (unchanged) and `photo.webp` (compressed).
+
+| Format | Result |
+|--------|--------|
+| `best` | Whichever format comes out smallest |
+| `webp` | WebP |
+| `avif` | AVIF |
+| `jxl`  | JPEGXL |
+| `jpeg` | JPEG |
+
+### Convert a whole folder into a new one
+
+```bash
+tinify ./images --convert=webp --output=./web
+```
+
+Originals stay in `./images`. Converted copies land in `./web`.
+
+### Let Tinify pick the smallest format
+
+```bash
+tinify ./images --convert=best --output=./web
+```
+
+## Resizing
+
+```bash
+tinify photo.png --resize=800x600
+```
+
+| Argument | Meaning |
+|----------|---------|
+| `--resize=800x600` | Fit inside 800x600 |
+| `--resize=800x` | Scale to 800px wide, height follows |
+| `--resize=x600` | Scale to 600px tall, width follows |
+
+Pick how the image fills the box with `--method`:
+
+| Method | Needs | Result |
+|--------|-------|--------|
+| `fit` | both dimensions | Fits inside the box, keeps aspect ratio. Default when you give both. |
+| `scale` | one dimension | Scales to that dimension. Default when you give one. |
+| `cover` | both dimensions | Fills the box and crops the overflow, smart-cropped to the subject. |
+| `thumb` | both dimensions | Like `cover`, but cuts away flat background areas. |
+
+```bash
+tinify avatar.jpg --resize=200x200 --method=thumb
+```
+
+`--method` only works alongside `--resize`.
+
+## Combining
+
+Flags stack. Compress a folder, convert to WebP, cap the width, write somewhere new:
+
+```bash
+tinify ./photos --convert=webp --resize=1200x --output=./web
+```
+
+## Uploading to S3
+
+Point `--output` at an S3 URL and results go straight to the bucket instead of your disk.
+
+```bash
+export AWS_ACCESS_KEY_ID=...
+export AWS_SECRET_ACCESS_KEY=...
+export AWS_REGION=eu-west-1          # optional, defaults to us-east-1
+
+tinify ./images --output=s3://my-bucket/assets/
+```
+
+The trailing slash matters. `s3://my-bucket/assets/` treats the path as a folder and appends each filename. Without it, every image is written to that one exact key and they overwrite each other.
+
+## Scripting
+
+Output is JSON whenever `tinify` isn't writing to a terminal, so piping just works:
+
+```bash
+tinify ./images --output=./out | jq '.results[].output.size'
+```
+
+Force it in a terminal with `--json`.
+
+`tinify` exits `1` if any file failed, `0` otherwise. A broken image doesn't stop the rest of the run: it's reported, and the other files still compress.
+
+## All options
+
+| Option | Effect |
+|--------|--------|
+| `--convert=FORMAT` | Convert to `best`, `webp`, `avif`, `jxl` or `jpeg` |
+| `--resize=WxH` | Resize. Also `Wx` or `xH` |
+| `--method=METHOD` | `fit`, `scale`, `cover`, or `thumb`. Requires `--resize` |
+| `--output=PATH` | Write to a folder, or to `s3://bucket/path/` |
+| `--dry-run` | List what would happen. No API call, no key needed |
+| `--json` | Force JSON output |
+| `--no-progress` | Hide the progress bar |
+| `--verbose`, `-v` | Show per-file detail |
+| `--version`, `-V` | Print the version |
+| `--help`, `-h` | Print usage |
+
+## API key resolution
+
+`tinify` takes the first key it finds:
+
+1. `TINIFY_API_KEY` environment variable
+2. `~/.config/tinify/config.json`, written by `tinify config --key=`
+
+Use the environment variable in CI:
+
+```bash
+TINIFY_API_KEY=... tinify ./images --output=./out
+```
+
+## Development
+
+```bash
+bun test          # 170 tests
+bunx tsc --noEmit # typecheck
+make build        # binary at dist/tinify
+make release      # cross-compiled binaries for macOS and Linux
+```
+
+## License
+
+MIT
