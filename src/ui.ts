@@ -60,18 +60,14 @@ function createJsonUI(isVerbose: boolean): UI {
       failures.push({ path: filePath, message: error.message });
     },
     finish(results, options) {
-      const hasLog = isVerbose && log.length > 0;
-      const hasFailures = failures.length > 0;
-      const extra = { ...(hasLog ? { log } : {}), ...(hasFailures ? { failures } : {}) };
-      let output: unknown;
-      if (options.dryRun) {
-        output = { dryRun: true, results, ...extra };
-      } else if (hasLog || hasFailures) {
-        output = { results, ...extra };
-      } else {
-        output = results;
-      }
-      console.log(JSON.stringify(output));
+      // One shape always: scripts pipe to `.results[]` without caring whether a
+      // file failed, --verbose was passed, or this was a dry run.
+      console.log(JSON.stringify({
+        ...(options.dryRun ? { dryRun: true } : {}),
+        results,
+        ...(isVerbose && log.length > 0 ? { log } : {}),
+        ...(failures.length > 0 ? { failures } : {}),
+      }));
     },
     error(message) {
       console.error(message);

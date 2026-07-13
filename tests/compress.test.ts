@@ -215,6 +215,31 @@ describe("compressFile (via compressFiles)", () => {
     const { results: results2 } = await compressFiles([webp], { ui: mockUI() });
     expect(results2[0]!.input.type).toBe("image/webp");
   });
+
+  test("two inputs converting to one output path — second fails, does not overwrite", async () => {
+    // pic.avif and pic.jxl both convert to pic.webp: distinct images, one name.
+    const avif = makeFile("pic.avif", 1000);
+    const jxl = makeFile("pic.jxl", 1000);
+    const written: string[] = [];
+    tinifyMock._result.extension.mockImplementation(() => Promise.resolve("webp"));
+    tinifyMock._result.toFile.mockImplementation(async (outPath: string) => {
+      written.push(outPath);
+      writeFileSync(outPath, Buffer.alloc(800));
+    });
+
+    const out = join(dir, "out");
+    const { results, failures } = await compressFiles([avif, jxl], {
+      ui,
+      convert: "webp",
+      output: out,
+    });
+
+    expect(results).toHaveLength(1);
+    expect(failures).toHaveLength(1);
+    expect(failures[0]!.message).toContain("output collision");
+    // The write happened exactly once — no image was clobbered.
+    expect(written).toEqual([join(out, "pic.webp")]);
+  });
 });
 
 describe("compressFiles output", () => {

@@ -181,7 +181,7 @@ describe("createUI (JSON mode)", () => {
     const ui = createUI("json", { progress: true });
     const r = makeResult();
     ui.finish([r], { ui } as any);
-    expect(logSpy).toHaveBeenCalledWith(JSON.stringify([r]));
+    expect(logSpy).toHaveBeenCalledWith(JSON.stringify({ results: [r] }));
   });
 
   test("finish with dryRun wraps in {dryRun:true, results}", () => {
@@ -231,11 +231,13 @@ describe("createUI (JSON mode)", () => {
     expect(printed.failures).toEqual([{ path: "bad.png", message: "boom" }]);
   });
 
-  test("no failures → output stays a bare results array", () => {
+  test("no failures → results key present, no failures key", () => {
     const ui = createUI("json", { progress: true });
     const r = makeResult();
     ui.finish([r], { ui } as any);
-    expect(logSpy).toHaveBeenCalledWith(JSON.stringify([r]));
+    const payload = JSON.parse(logSpy.mock.calls[0]![0] as string);
+    expect(payload.results).toEqual([r] as any);
+    expect(payload).not.toHaveProperty("failures");
   });
 });
 

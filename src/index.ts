@@ -4,6 +4,7 @@ import tinify from "tinify";
 import { getApiKey, setApiKey } from "./config";
 import { resolveFiles } from "./files";
 import { compressFiles, type CompressOptions, type ResizeOptions } from "./compress";
+import { CONVERT_FORMATS, CONVERT_HELP, isConvertFormat } from "./formats";
 import { createUI, isTTY } from "./ui";
 import { register } from "./register";
 import { REGISTER_ENABLED } from "./build-flags";
@@ -18,10 +19,7 @@ Usage:
   tinify <files> --convert=<fmt>   Convert image format
 
 Formats:
-  best   Smallest format (auto-detected)
-  webp   WebP
-  avif   AVIF
-  jpeg   JPEG
+${CONVERT_HELP}
 
 Resize:
   --resize=WxH        Resize to fit within dimensions
@@ -54,7 +52,6 @@ Config:
   Get a key: https://tinypng.com/developers
 `;
 
-const VALID_FORMATS = new Set(["best", "webp", "avif", "jpeg"]);
 const VALID_METHODS = new Set(["fit", "cover", "scale", "thumb"]);
 
 export function parseResize(value: string): { width?: number; height?: number } {
@@ -206,8 +203,8 @@ export async function run(argv: string[], deps: Deps = defaultDeps): Promise<voi
     return;
   }
 
-  if (convert && !VALID_FORMATS.has(convert)) {
-    console.error(`tinify: invalid format: ${convert}. Must be one of: ${[...VALID_FORMATS].join(", ")}`);
+  if (convert && !isConvertFormat(convert)) {
+    console.error(`tinify: invalid format: ${convert}. Must be one of: ${CONVERT_FORMATS.join(", ")}`);
     process.exit(1);
   }
 

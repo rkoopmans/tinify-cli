@@ -1,10 +1,9 @@
 import tinify from "tinify";
 import { stat, mkdir } from "fs/promises";
 import { basename, dirname, extname, join } from "path";
+import { convertMime, mimeForFile, type ConvertFormat } from "./formats";
 import type { ResolvedFile } from "./files";
 import type { UI } from "./ui";
-
-type ConvertFormat = "best" | "webp" | "avif" | "jpeg";
 
 export interface ResizeOptions {
   method: "fit" | "cover" | "scale" | "thumb";
@@ -19,14 +18,6 @@ export interface CompressOptions {
   dryRun?: boolean;
   ui: UI;
 }
-
-const MIME_TYPES: Record<string, string> = {
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".webp": "image/webp",
-  ".avif": "image/avif",
-};
 
 /** Mirrors the Tinify API response shape, plus path metadata for CLI use. */
 export interface CompressResult {
@@ -50,11 +41,12 @@ export function formatBytes(bytes: number): string {
 
 async function compressFile(
   file: ResolvedFile,
-  options: CompressOptions
+  options: CompressOptions,
+  claimed: Set<string>
 ): Promise<CompressResult> {
   const { filePath, relativePath } = file;
   const inputSize = (await stat(filePath)).size;
-  const inputType = MIME_TYPES[extname(filePath).toLowerCase()] || "application/octet-stream";
+  const inputType = mimeForFile(filePath);
 
   if (options.dryRun) {
     options.ui.verbose(`[dry-run] ${relativePath} (${formatBytes(inputSize)})`);
@@ -72,11 +64,8 @@ async function compressFile(
   const isS3 = options.output?.startsWith("s3://");
 
   if (options.convert) {
-    const type =
-      options.convert === "best"
-        ? "*/*"
-        : (`image/${options.convert}` as const);
-    source = source.convert({ type });
+    // tinify's bundled types predate JPEG XL; the API accepts image/jxl.
+    source = source.convert({ type: convertMime(options.convert) as never });
     options.ui.verbose(`Converting ${relativePath} to ${options.convert}`);
   }
 
@@ -144,6 +133,16 @@ async function compressFile(
     outputPath = filePath;
   }
 
+  // Two inputs can map to one output ("pic.avif" and "pic.jxl" both convert to
+  // "pic.webp"). Files run concurrently, so the loser was silently overwritten
+  // and which one survived was a race. Refuse rather than destroy an image.
+  if (claimed.has(outputPath)) {
+    throw new Error(
+      `output collision: would overwrite ${outputPath}, already written by another input in this run`
+    );
+  }
+  claimed.add(outputPath);
+
   await result.toFile(outputPath);
 
   const [outputSize, outputType, width, height] = await Promise.all([
@@ -169,6 +168,7 @@ export async function compressFiles(
   const concurrency = 2;
   const results: CompressResult[] = [];
   const failures: FileFailure[] = [];
+  const claimed = new Set<string>();
 
   options.ui.start(files.length);
 
@@ -178,7 +178,7 @@ export async function compressFiles(
     const settled = await Promise.all(
       batch.map(async (file) => {
         try {
-          const result = await compressFile(file, options);
+          const result = await compressFile(file, options, claimed);
           return { ok: true as const, file, result };
         } catch (err) {
           return { ok: false as const, file, error: err as Error };

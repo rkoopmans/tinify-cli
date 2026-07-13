@@ -2,7 +2,7 @@
 
 Compress and convert images from the command line, using the [Tinify API](https://tinypng.com/developers).
 
-Supports `.png`, `.jpg`, `.jpeg`, `.webp`, `.avif` and `jxl`.
+Supports `.png`, `.jpg`, `.jpeg`, `.webp`, `.avif` and `.jxl`.
 
 ## Install
 
@@ -104,8 +104,14 @@ That gives you `photo.png` (unchanged) and `photo.webp` (compressed).
 | `best` | Whichever format comes out smallest |
 | `webp` | WebP |
 | `avif` | AVIF |
-| `jxl`  | JPEGXL |
+| `jxl`  | JPEG XL |
 | `jpeg` | JPEG |
+
+With `best`, Tinify compresses to every format it supports and keeps only the smallest, so the extension you get depends on the image. Flat graphics usually land on WebP; photos often land on AVIF or JPEG XL. Don't rely on the output extension being stable across files — read it from the JSON if you need it.
+
+### Name collisions
+
+`--convert` replaces the extension, so two files whose names differ only by extension collide: `pic.avif` and `pic.jxl` both want to become `pic.webp`. `tinify` refuses to overwrite the first result, reports the second as a failure, and exits `1`. Rename one of them, or convert them in separate runs.
 
 ### Convert a whole folder into a new one
 
@@ -180,6 +186,8 @@ tinify ./images --output=./out | jq '.results[].output.size'
 
 Force it in a terminal with `--json`.
 
+The shape is always an object with a `results` array. `failures` is present only if something failed, `log` only with `--verbose`, and `dryRun` only with `--dry-run` — so `.results[]` is safe to pipe unconditionally.
+
 `tinify` exits `1` if any file failed, `0` otherwise. A broken image doesn't stop the rest of the run: it's reported, and the other files still compress.
 
 ## All options
@@ -213,7 +221,7 @@ TINIFY_API_KEY=... tinify ./images --output=./out
 ## Development
 
 ```bash
-bun test          # 170 tests
+bun test          # 171 tests
 bunx tsc --noEmit # typecheck
 make build        # binary at dist/tinify
 make release      # cross-compiled binaries for macOS and Linux

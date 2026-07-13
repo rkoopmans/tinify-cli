@@ -1,12 +1,7 @@
 import { stat, readdir } from "fs/promises";
-import { join, extname, resolve, relative, basename } from "path";
+import { join, resolve, relative, basename } from "path";
+import { isSupportedImage } from "./formats";
 import type { UI } from "./ui";
-
-const SUPPORTED_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".webp", ".avif"]);
-
-function isSupportedImage(filePath: string): boolean {
-  return SUPPORTED_EXTENSIONS.has(extname(filePath).toLowerCase());
-}
 
 export interface ResolvedFile {
   filePath: string;
