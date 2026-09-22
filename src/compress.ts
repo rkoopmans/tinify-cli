@@ -4,6 +4,7 @@ import { basename, dirname, extname, join } from "path";
 import { convertMime, mimeForFile, type ConvertFormat } from "./formats";
 import type { ResolvedFile } from "./files";
 import type { UI } from "./ui";
+import { preflightS3, s3Credentials, type S3Credentials, type S3Preflight } from "./s3";
 
 export interface ResizeOptions {
   method: "fit" | "cover" | "scale" | "thumb";
@@ -42,7 +43,8 @@ export function formatBytes(bytes: number): string {
 async function compressFile(
   file: ResolvedFile,
   options: CompressOptions,
-  claimed: Set<string>
+  claimed: Set<string>,
+  s3Creds?: S3Credentials
 ): Promise<CompressResult> {
   const { filePath, relativePath } = file;
   const inputSize = (await stat(filePath)).size;
@@ -61,8 +63,6 @@ async function compressFile(
   options.ui.verbose(`Uploading ${relativePath} (${formatBytes(inputSize)})`);
   let source = tinify.fromFile(filePath);
 
-  const isS3 = options.output?.startsWith("s3://");
-
   if (options.convert) {
     // tinify's bundled types predate JPEG XL; the API accepts image/jxl.
     source = source.convert({ type: convertMime(options.convert) as never });
@@ -76,14 +76,8 @@ async function compressFile(
 
   let outputPath: string;
 
-  if (isS3) {
+  if (s3Creds) {
     const s3Path = options.output!.slice(5); // remove "s3://"
-    const { AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_REGION } = process.env;
-    if (!AWS_ACCESS_KEY_ID || !AWS_SECRET_ACCESS_KEY) {
-      throw new Error(
-        "S3 upload requires AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY environment variables"
-      );
-    }
     const fullS3Path = s3Path.endsWith("/")
       ? s3Path + relativePath
       : s3Path;
@@ -91,12 +85,12 @@ async function compressFile(
     options.ui.verbose(`Storing ${relativePath} to S3: ${fullS3Path}`);
     const meta = source.store({
       service: "s3",
-      aws_access_key_id: AWS_ACCESS_KEY_ID,
-      aws_secret_access_key: AWS_SECRET_ACCESS_KEY,
-      region: AWS_REGION || "us-east-1",
+      aws_access_key_id: s3Creds.accessKeyId,
+      aws_secret_access_key: s3Creds.secretAccessKey,
+      region: s3Creds.region,
       path: fullS3Path,
     });
-    const [location, width, height] = await Promise.all([
+    const [, width, height] = await Promise.all([
       meta.location(),
       meta.width(),
       meta.height(),
@@ -163,8 +157,16 @@ async function compressFile(
 
 export async function compressFiles(
   files: ResolvedFile[],
-  options: CompressOptions
+  options: CompressOptions,
+  preflight: S3Preflight = preflightS3
 ): Promise<{ results: CompressResult[]; failures: FileFailure[] }> {
+  // tinify.fromFile() uploads (and bills) immediately, so everything that can be
+  // checked without spending a credit is checked here, before the first file.
+  const s3Creds = options.output?.startsWith("s3://") ? s3Credentials() : undefined;
+  if (s3Creds && !options.dryRun) {
+    await preflight(options.output!.slice(5).split("/")[0]!, s3Creds);
+  }
+
   const concurrency = 2;
   const results: CompressResult[] = [];
   const failures: FileFailure[] = [];
@@ -172,13 +174,16 @@ export async function compressFiles(
 
   options.ui.start(files.length);
 
-  for (let i = 0; i < files.length; i += concurrency) {
-    const batch = files.slice(i, i + concurrency);
+  for (let i = 0; i < files.length; ) {
+    // S3 write permission can only be proven by a write, so the first upload goes
+    // alone: a broken role costs one credit instead of one per file.
+    const batch = files.slice(i, i + (s3Creds && i === 0 ? 1 : concurrency));
+    i += batch.length;
     // A single bad file must not abort the batch: catch per-file, report, continue.
     const settled = await Promise.all(
       batch.map(async (file) => {
         try {
-          const result = await compressFile(file, options, claimed);
+          const result = await compressFile(file, options, claimed, s3Creds);
           return { ok: true as const, file, result };
         } catch (err) {
           return { ok: false as const, file, error: err as Error };
@@ -193,6 +198,13 @@ export async function compressFiles(
         options.ui.onFileError(item.file.relativePath, item.error);
         failures.push({ path: item.file.relativePath, message: item.error.message });
       }
+    }
+    if (s3Creds && results.length === 0 && failures.length > 0) {
+      options.ui.error(
+        "tinify: first S3 upload failed — aborting to avoid spending credits. " +
+        "Fix the bucket permissions, or rerun with --output=<dir> to save locally."
+      );
+      break;
     }
   }
 

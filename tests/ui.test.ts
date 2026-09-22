@@ -333,6 +333,12 @@ describe("createUI (TUI mode)", () => {
     expect(clackMock.log.step).toHaveBeenCalled();
   });
 
+  test("finish with no results → no empty info block", () => {
+    const ui = createUI("tui", { progress: false });
+    ui.finish([], { ui, output: "s3://bucket/" });
+    expect(clackMock.log.info).not.toHaveBeenCalled();
+  });
+
   test("error writes via clack.log.error", () => {
     const ui = createUI("tui", { progress: true });
     ui.error("bad thing");

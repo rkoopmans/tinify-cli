@@ -109,8 +109,9 @@ function createTuiUI(showProgress: boolean, isVerbose: boolean): UI {
         if (r.output.size !== null) totalOutput += r.output.size;
       }
 
-      const lines = results.map((r) => formatResultLine(r, options));
-      clack.log.info(lines.join("\n"));
+      if (results.length > 0) {
+        clack.log.info(results.map((r) => formatResultLine(r, options)).join("\n"));
+      }
 
       const msg = summaryMessage(results.length, options, totalInput - totalOutput);
       if (options.dryRun) clack.log.step(msg);

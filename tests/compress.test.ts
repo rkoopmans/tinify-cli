@@ -9,6 +9,9 @@ mock.module("tinify", () => tinifyMock);
 import { compressFiles, formatBytes } from "../src/compress";
 import type { ResolvedFile } from "../src/files";
 
+// Stub for the S3 preflight so tests never touch the network.
+const noPreflight = async () => {};
+
 // Helper to create a temp file with a specific size
 function createFile(path: string, sizeBytes: number) {
   const parent = path.substring(0, path.lastIndexOf("/"));
@@ -159,7 +162,7 @@ describe("compressFile (via compressFiles)", () => {
     process.env.AWS_SECRET_ACCESS_KEY = "SECRET";
     process.env.AWS_REGION = "eu-west-1";
 
-    const { results } = await compressFiles([file], { ui, output: "s3://mybucket/images/" });
+    const { results } = await compressFiles([file], { ui, output: "s3://mybucket/images/" }, noPreflight);
 
     expect(tinifyMock._source.store).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -178,21 +181,86 @@ describe("compressFile (via compressFiles)", () => {
     process.env.AWS_REGION = origEnv.AWS_REGION;
   });
 
-  test("S3 — missing AWS creds is a per-file failure, not a batch throw", async () => {
+  test("S3 — missing AWS creds throws before any tinify request", async () => {
     const file = makeFile("photo.png", 1000);
     const origKey = process.env.AWS_ACCESS_KEY_ID;
     const origSecret = process.env.AWS_SECRET_ACCESS_KEY;
     delete process.env.AWS_ACCESS_KEY_ID;
     delete process.env.AWS_SECRET_ACCESS_KEY;
 
-    const { results, failures } = await compressFiles([file], { ui, output: "s3://bucket/path/" });
-    expect(results).toHaveLength(0);
-    expect(failures).toHaveLength(1);
-    expect(failures[0]!.message).toContain("AWS_ACCESS_KEY_ID");
-    expect(ui.onFileError).toHaveBeenCalledTimes(1);
+    await expect(
+      compressFiles([file], { ui, output: "s3://bucket/path/" }, noPreflight)
+    ).rejects.toThrow("AWS_ACCESS_KEY_ID");
+    expect(tinifyMock.default.fromFile).not.toHaveBeenCalled();
+    expect(ui.start).not.toHaveBeenCalled();
 
     process.env.AWS_ACCESS_KEY_ID = origKey;
     process.env.AWS_SECRET_ACCESS_KEY = origSecret;
+  });
+
+  describe("S3 with creds", () => {
+    let origKey: string | undefined;
+    let origSecret: string | undefined;
+
+    beforeEach(() => {
+      origKey = process.env.AWS_ACCESS_KEY_ID;
+      origSecret = process.env.AWS_SECRET_ACCESS_KEY;
+      process.env.AWS_ACCESS_KEY_ID = "AKID";
+      process.env.AWS_SECRET_ACCESS_KEY = "SECRET";
+    });
+
+    afterEach(() => {
+      process.env.AWS_ACCESS_KEY_ID = origKey;
+      process.env.AWS_SECRET_ACCESS_KEY = origSecret;
+      tinifyMock._source.store.mockImplementation(() => tinifyMock._meta as any);
+    });
+
+    test("preflight gets the bucket and creds; its failure throws before any tinify request", async () => {
+      const file = makeFile("photo.png", 1000);
+      const preflight = mock(async () => { throw new Error("S3 preflight failed: NoSuchBucket"); });
+
+      await expect(
+        compressFiles([file], { ui, output: "s3://mybucket/images/" }, preflight)
+      ).rejects.toThrow("NoSuchBucket");
+      expect(preflight).toHaveBeenCalledWith("mybucket", expect.objectContaining({ accessKeyId: "AKID", secretAccessKey: "SECRET" }));
+      expect(tinifyMock.default.fromFile).not.toHaveBeenCalled();
+    });
+
+    test("dry-run skips the preflight", async () => {
+      const file = makeFile("photo.png", 1000);
+      const preflight = mock(async () => {});
+      await compressFiles([file], { ui, output: "s3://mybucket/images/", dryRun: true }, preflight);
+      expect(preflight).not.toHaveBeenCalled();
+    });
+
+    test("first upload fails → abort, remaining files never sent to tinify", async () => {
+      const files = ["a.png", "b.png", "c.png"].map((n) => makeFile(n, 1000));
+      tinifyMock._source.store.mockImplementation(() => { throw new Error("AccessDenied"); });
+
+      const { results, failures } = await compressFiles(files, { ui, output: "s3://bucket/path/" }, noPreflight);
+
+      expect(tinifyMock.default.fromFile).toHaveBeenCalledTimes(1);
+      expect(results).toHaveLength(0);
+      expect(failures).toEqual([{ path: "a.png", message: "AccessDenied" }]);
+      expect(ui.error).toHaveBeenCalledWith(expect.stringContaining("aborting"));
+      expect(ui.finish).toHaveBeenCalledTimes(1);
+    });
+
+    test("first upload succeeds → later failure does not abort the rest", async () => {
+      const files = ["a.png", "b.png", "c.png", "d.png"].map((n) => makeFile(n, 1000));
+      let calls = 0;
+      tinifyMock._source.store.mockImplementation(() => {
+        if (++calls === 2) throw new Error("boom");
+        return tinifyMock._meta as any;
+      });
+
+      const { results, failures } = await compressFiles(files, { ui, output: "s3://bucket/path/" }, noPreflight);
+
+      expect(tinifyMock.default.fromFile).toHaveBeenCalledTimes(4);
+      expect(results).toHaveLength(3);
+      expect(failures).toHaveLength(1);
+      expect(ui.error).not.toHaveBeenCalled();
+    });
   });
 
   test("input type inferred from extension", async () => {
@@ -329,7 +397,7 @@ describe("compressFiles output", () => {
     process.env.AWS_ACCESS_KEY_ID = "AKID";
     process.env.AWS_SECRET_ACCESS_KEY = "SECRET";
 
-    await compressFiles([file], { ui, output: "s3://bucket/path/" });
+    await compressFiles([file], { ui, output: "s3://bucket/path/" }, noPreflight);
     const [results, options] = (ui.finish as any).mock.calls[0];
     expect(results).toHaveLength(1);
     expect(options.output).toContain("s3://");

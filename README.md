@@ -176,6 +176,8 @@ tinify ./images --output=s3://my-bucket/assets/
 
 The trailing slash matters. `s3://my-bucket/assets/` treats the path as a folder and appends each filename. Without it, every image is written to that one exact key and they overwrite each other.
 
+Before spending any credits, `tinify` checks that the keys are set and valid and that the bucket exists in that region. Write permission can only be proven by writing, so the first image is uploaded on its own: if that fails, the run stops there — one credit spent, nothing left in your bucket. The role needs `s3:PutObject` and `s3:PutObjectAcl`; no list or delete permission is required.
+
 ## Scripting
 
 Output is JSON whenever `tinify` isn't writing to a terminal, so piping just works:
