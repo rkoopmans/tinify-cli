@@ -9,7 +9,7 @@
         "@types/bun": "1.3.10",
         "oxfmt": "0.78.0",
         "oxlint": "1.93.0",
-        "tinify": "^1.8.2",
+        "tinify": "2.0.0",
         "typescript": "5.9.3",
       },
     },
@@ -117,7 +117,7 @@
 
     "sisteransi": ["sisteransi@1.0.5", "", {}, "sha512-bLGGlR1QxBcynn2d5YmDX4MGjlZvy2MRBDRNHLJ8VI6l6+9FUiyTFNJ0IveOSP0bcXgVDPRcfGqA0pjaqUpfVg=="],
 
-    "tinify": ["tinify@1.8.2", "", { "dependencies": { "https-proxy-agent": "^7.0.6", "promise-nodeify": ">= 0.1" } }, "sha512-wkXLOj3/D2MdgWLI7TOXSbeD9xRu3GVxqt89ZWfrOyr8c4Ajd6gdowHY5ak7ASqMUu54+icHO/0BIiBg8pFIvg=="],
+    "tinify": ["tinify@2.0.0", "", { "dependencies": { "https-proxy-agent": "^7.0.6", "promise-nodeify": ">= 0.1" } }, "sha512-EGWC/RJfB/cdSLkMxez+1kyzTsRBHOLG7iGqN8voVSpQ9dGhybvipAbVLUeUXmCQxm5Paq6XupKXA8QSYI5VMg=="],
 
     "tinypool": ["tinypool@2.2.0", "", {}, "sha512-jBrmx4lYmaC9k/mgPbylxs7kBUxHtD8256up+HjLaDFfXScKJQyil+SWXSvhAtT7XHo+yTVlpB81PGmHP8oLSQ=="],
 

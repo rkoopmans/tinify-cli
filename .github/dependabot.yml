@@ -9,6 +9,8 @@ updates:
       interval: weekly
     cooldown:
       default-days: 14
+      # tinify is the Tinify API client, which we publish ourselves.
+      exclude: [tinify]
 
   - package-ecosystem: github-actions
     directory: /
