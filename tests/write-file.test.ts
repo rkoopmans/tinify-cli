@@ -1,6 +1,7 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import {
   chmodSync,
+  chownSync,
   lstatSync,
   mkdirSync,
   readdirSync,
@@ -9,12 +10,16 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import * as fsp from "node:fs/promises";
 import { join } from "node:path";
 
 import { writeFileAtomic } from "../src/write-file";
 import { cleanDir, tempDir } from "./helpers";
 
 const mode = (path: string) => statSync(path).mode & 0o777;
+
+/** A group this user is in besides the one new files get, to give a file another group. */
+const otherGroup = process.getgroups?.().find((g) => g !== process.getegid?.());
 
 describe("writeFileAtomic", () => {
   let dir: string;
@@ -55,6 +60,43 @@ describe("writeFileAtomic", () => {
     expect(lstatSync(link).isSymbolicLink()).toBe(true);
     expect(readFileSync(target, "utf-8")).toBe("new");
   });
+
+  test.skipIf(otherGroup === undefined)("replacing a file keeps its owner and group", async () => {
+    const path = join(dir, "img.png");
+    writeFileSync(path, "old");
+    chownSync(path, process.getuid!(), otherGroup!);
+    chmodSync(path, 0o640);
+
+    await writeFileAtomic(path, "new");
+
+    expect(readFileSync(path, "utf-8")).toBe("new");
+    expect(statSync(path).gid).toBe(otherGroup!);
+    expect(mode(path)).toBe(0o640);
+  });
+
+  test.skipIf(otherGroup === undefined)(
+    "if the owner or group can't be kept, the original is left untouched",
+    async () => {
+      const path = join(dir, "img.png");
+      writeFileSync(path, "old");
+      chownSync(path, process.getuid!(), otherGroup!);
+      const chown = spyOn(fsp, "chown").mockImplementation(() =>
+        Promise.reject(
+          Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" }),
+        ),
+      );
+      try {
+        const err = await writeFileAtomic(path, "new").catch((e) => e);
+        expect(err.message).toContain("owner and group");
+        expect(err.code).toBe("EPERM");
+      } finally {
+        chown.mockRestore();
+      }
+      expect(readFileSync(path, "utf-8")).toBe("old");
+      expect(statSync(path).gid).toBe(otherGroup!);
+      expect(readdirSync(dir)).toEqual(["img.png"]);
+    },
+  );
 
   test("a failed write leaves no temp file behind", async () => {
     const path = join(dir, "taken");

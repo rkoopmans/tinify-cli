@@ -1,4 +1,6 @@
-import { stat } from "node:fs/promises";
+import { constants } from "node:fs";
+import { access, mkdir, stat } from "node:fs/promises";
+import { dirname } from "node:path";
 
 import tinify from "tinify";
 
@@ -99,6 +101,27 @@ function checkS3Output(target: S3Target, files: ResolvedFile[], options: Compres
   return s3Credentials();
 }
 
+/**
+ * Rejects an --output folder that can't take the results, before any credit is spent.
+ * A dry run creates nothing: a missing folder is fine, since a real run would create it.
+ */
+async function checkOutputDir(dir: string, dryRun: boolean): Promise<void> {
+  const info = await stat(dir).catch(() => undefined);
+  if (info && !info.isDirectory()) throw new CliError(`--output=${dir} is a file, not a folder`);
+  if (!info) {
+    if (dryRun) return;
+    await mkdir(dir, { recursive: true }).catch((err: Error) => {
+      throw new CliError(`--output=${dir} can't be created: ${err.message}`);
+    });
+  }
+  await access(dir, constants.W_OK).catch(() => {
+    throw new CliError(`--output=${dir} is not writable`);
+  });
+}
+
+/** Local write errors that every remaining result would hit too. */
+const SHARED_WRITE_ERRORS = new Set(["ENOSPC", "EDQUOT", "EROFS"]);
+
 /** Errors caused by the input file itself. They say nothing about the account or the bucket. */
 function isFileSpecific(err: Error): boolean {
   if (err instanceof OutputCollisionError) return true;
@@ -116,6 +139,10 @@ function isFileSpecific(err: Error): boolean {
  */
 function abortReason(err: Error, probingS3: boolean): string | undefined {
   if (err instanceof tinify.AccountError) return `Tinify rejected the request: ${err.message}`;
+  const { code } = err as NodeJS.ErrnoException;
+  if (code !== undefined && SHARED_WRITE_ERRORS.has(code)) {
+    return `can't write results (${err.message})`;
+  }
   if (probingS3 && !isFileSpecific(err)) {
     return (
       `first S3 upload failed (${err.message}). Check the S3 settings, ` +
@@ -149,6 +176,11 @@ async function compressFile(
   if (options.dryRun) {
     ui.verbose(`[dry-run] ${relativePath} (${formatBytes(input.size)})`);
     return { input, output: NO_OUTPUT, path: filePath, outputPath: job.outputPath, relativePath };
+  }
+
+  if (target.kind === "dir") {
+    // A subfolder that can't be made would only fail the write, after the upload was paid for.
+    await mkdir(dirname(resolveOutputPath(file, target)), { recursive: true });
   }
 
   const t0 = performance.now();
@@ -235,6 +267,7 @@ export async function compressFiles(
   // tinify.fromFile() uploads (and bills) immediately, so everything that can be
   // checked without spending a credit is checked here, before the first file.
   const s3 = target.kind === "s3" ? checkS3Output(target, files, options) : undefined;
+  if (target.kind === "dir") await checkOutputDir(target.dir, !!options.dryRun);
 
   const done: Array<[number, CompressResult]> = [];
   const failed: Array<[number, FileFailure]> = [];

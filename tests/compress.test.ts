@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 
 import { imageFile, makeTinifyMock, mockUI, setEnv, cleanDir, tempDir } from "./helpers";
@@ -159,6 +159,66 @@ describe("dry run", () => {
     const best = await compressFiles([file], opts({ dryRun: true, convert: "best" }));
     expect(best.results[0]!.outputPath).toBeNull();
   });
+});
+
+describe("local destination is checked before anything is uploaded", () => {
+  test.each([false, true])("--output names a file (dry run: %p) → CliError", async (dryRun) => {
+    const out = join(dir, "out.txt");
+    writeFileSync(out, "not a folder");
+
+    const run = compressFiles([imageFile(dir, "a.png")], opts({ output: out, dryRun }));
+
+    await expect(run).rejects.toThrow(CliError);
+    await expect(run).rejects.toThrow(`--output=${out}`);
+    expect(t.default.fromFile).not.toHaveBeenCalled();
+    expect(ui.start).not.toHaveBeenCalled();
+    expect(readFileSync(out, "utf-8")).toBe("not a folder");
+  });
+
+  test.skipIf(process.getuid?.() === 0)("--output folder isn't writable → CliError", async () => {
+    const out = join(dir, "locked");
+    mkdirSync(out);
+    chmodSync(out, 0o500);
+    try {
+      const run = compressFiles([imageFile(dir, "a.png")], opts({ output: out }));
+      await expect(run).rejects.toThrow("not writable");
+      expect(t.default.fromFile).not.toHaveBeenCalled();
+    } finally {
+      chmodSync(out, 0o700);
+    }
+  });
+
+  test("a subfolder blocked by a file fails that image before its upload; the rest go on", async () => {
+    const input = join(dir, "in");
+    const blocked = imageFile(input, "sub/a.png");
+    const fine = imageFile(input, "b.png");
+    const out = join(dir, "out");
+    mkdirSync(out);
+    writeFileSync(join(out, "sub"), "a file where a folder should go");
+
+    const { results, failures } = await compressFiles([blocked, fine], opts({ output: out }));
+
+    expect(t.default.fromFile).toHaveBeenCalledTimes(1);
+    expect(t.default.fromFile).toHaveBeenCalledWith(fine.filePath);
+    expect(failures.map((f) => f.path)).toEqual(["sub/a.png"]);
+    expect(results.map((r) => r.relativePath)).toEqual(["b.png"]);
+  });
+
+  test.each(["ENOSPC", "EDQUOT", "EROFS"])(
+    "%s while writing a result stops the run: the next upload would fail too",
+    async (code) => {
+      const files = ["a.png", "b.png", "c.png", "d.png"].map((n) => imageFile(dir, n));
+      t.result.toBuffer.mockImplementation(() =>
+        Promise.reject(Object.assign(new Error(`${code}: can't write`), { code })),
+      );
+
+      const { failures } = await compressFiles(files, opts({ output: join(dir, "out") }));
+
+      expect(t.default.fromFile).toHaveBeenCalledTimes(2); // the two already in flight
+      expect(failures.at(-1)!.message).toStartWith("not processed: can't write results");
+      expect(ui.error).toHaveBeenCalledWith(expect.stringContaining("not processed"));
+    },
+  );
 });
 
 describe("S3 output", () => {
