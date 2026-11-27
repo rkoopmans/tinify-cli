@@ -3,6 +3,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
+// The real media type constants: mocking "tinify" doesn't reach this path.
+import Format from "tinify/lib/tinify/Format";
+
 import type { ResolvedFile } from "../src/files";
 import type { UI } from "../src/ui";
 
@@ -44,6 +47,7 @@ export function makeTinifyMock() {
       key: "",
       fromFile: mock((_path?: string) => source),
       validate: mock(() => Promise.resolve()),
+      Format,
       Error: TinifyError,
       AccountError,
       ClientError,

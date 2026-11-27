@@ -189,8 +189,7 @@ async function compressFile(
   let source = tinify.fromFile(filePath);
 
   if (options.convert) {
-    // tinify's bundled types predate JPEG XL; the API accepts image/jxl.
-    source = source.convert({ type: convertMime(options.convert) as never });
+    source = source.convert({ type: convertMime(options.convert) });
     ui.verbose(`Converting ${relativePath} to ${options.convert}`);
   }
 
