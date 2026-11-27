@@ -12,10 +12,9 @@ function makeDeps(overrides: Partial<Deps> = {}): Deps {
     validateKey: mock(async () => {}),
     resolveFiles: mock(async () => [{ filePath: "/abs/a.png", relativePath: "a.png" }]),
     compressFiles: mock(async () => ({ results: [], failures: [] })),
-    register: mock(async () => {}),
+    register: mock(() => {}),
     createUI: mock(() => mockUI()),
     setTinifyKey: mock(() => {}),
-    registerEnabled: false,
     isTTY: mock(() => false),
     ...overrides,
   };
@@ -58,16 +57,18 @@ describe("global flags", () => {
 });
 
 describe("register", () => {
-  test("disabled at build time → CliError, nothing sent", async () => {
-    const deps = makeDeps({ registerEnabled: false });
-    await expect(run(argv("register"), deps)).rejects.toThrow("not yet available");
-    expect(deps.register).not.toHaveBeenCalled();
+  test("points to the developers page and needs no key", async () => {
+    const deps = makeDeps();
+    expect(await run(argv("register"), deps)).toBe(0);
+    expect(deps.register).toHaveBeenCalled();
+    expect(deps.getApiKey).not.toHaveBeenCalled();
   });
 
-  test("enabled → registers with --email and --name", async () => {
-    const deps = makeDeps({ registerEnabled: true });
-    expect(await run(argv("register", "--email=a@b.com", "--name=Alice"), deps)).toBe(0);
-    expect(deps.register).toHaveBeenCalledWith({ email: "a@b.com", name: "Alice" });
+  test("--help mentions register and the developers page", async () => {
+    await run(argv("--help"), makeDeps());
+    const help = consoleSpy.log.mock.calls[0]![0] as string;
+    expect(help).toContain("tinify register");
+    expect(help).toContain("https://tinypng.com/developers");
   });
 });
 

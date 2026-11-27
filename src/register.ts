@@ -1,71 +1,49 @@
+import { spawn } from "node:child_process";
+
 import * as clack from "@clack/prompts";
 
-import pkg from "../package.json";
-import { configFile, setApiKey } from "./config";
-import { CliError } from "./errors";
 import { isTTY } from "./ui";
 
-const TIMEOUT_MS = 30_000;
+export const REGISTER_URL = "https://tinypng.com/developers";
 
-interface RegisterOptions {
-  email?: string;
-  name?: string;
+/** The command that opens `url` in the default browser, or null where there is no desktop to open it on. */
+export function browserCommand(
+  url: string,
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+): [command: string, args: string[]] | null {
+  if (platform === "darwin") return ["open", [url]];
+  if (platform === "win32") return ["cmd", ["/c", "start", "", url]];
+  // Over SSH or in a container there is no display: xdg-open would fail, or
+  // start a text browser that fights the CLI for the terminal.
+  if (!env.DISPLAY && !env.WAYLAND_DISPLAY) return null;
+  return ["xdg-open", [url]];
 }
 
-async function promptIfMissing(
-  value: string | undefined,
-  label: string,
-  flag: string,
-  validate: (v: string | undefined) => string | undefined,
-): Promise<string> {
-  if (value) return value;
-  if (!isTTY()) throw new CliError(`${flag} is required in non-interactive mode`);
-  const result = await clack.text({ message: `${label}:`, validate });
-  if (clack.isCancel(result)) throw new CliError("registration cancelled", 0);
-  return result;
-}
-
-export async function register(
-  options: RegisterOptions,
-  saveKey: (key: string) => Promise<void> = setApiKey,
-): Promise<void> {
-  const email = await promptIfMissing(options.email, "Email address", "--email", (v) =>
-    !v?.includes("@") ? "Please enter a valid email" : undefined,
-  );
-  const name = await promptIfMissing(options.name, "Name", "--name", (v) =>
-    !v ? "Please enter a name" : undefined,
-  );
-
-  let response: Response;
+/** Opens `url` in the default browser without waiting for it. Failures are ignored: the URL is printed too. */
+export function openInBrowser(url: string): void {
+  const command = browserCommand(url);
+  if (!command) return;
   try {
-    response = await fetch("https://api.tinify.com/keys", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Plugin": `tinify-cli/${pkg.version}`,
-      },
-      body: JSON.stringify({ email, name }),
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-    });
-  } catch (err) {
-    throw new CliError(`registration failed: could not reach Tinify (${(err as Error).message})`);
+    const child = spawn(command[0], command[1], { stdio: "ignore", detached: true });
+    child.on("error", () => {});
+    child.unref();
+  } catch {
+    // The URL is already on screen.
   }
+}
 
-  if (!response.ok) {
-    const err = (await response.json().catch(() => ({}))) as { message?: string; error?: string };
-    throw new CliError(`registration failed: ${err.message || err.error || response.statusText}`);
-  }
+/** Points the user to where they can sign up for an API key; opens it in the browser on a terminal. */
+export function register(openUrl: (url: string) => void = openInBrowser): void {
+  const message = `Obtain your API key at ${REGISTER_URL}`;
+  const next = "Then save it with: tinify config --key=<key>";
 
-  const data = (await response.json().catch(() => ({}))) as { key?: unknown };
-  if (typeof data.key !== "string" || data.key === "") {
-    throw new CliError("registration failed: Tinify's response did not contain a key");
+  if (!isTTY()) {
+    // No browser for scripts and CI: just say where to go.
+    console.log(`${message}\n${next}`);
+    return;
   }
-  await saveKey(data.key);
-
-  if (isTTY()) {
-    clack.log.success("API key saved. You're ready to compress images!");
-  } else {
-    // The key itself is not printed: stdout often ends up in CI logs.
-    console.log(JSON.stringify({ status: "saved", configFile: configFile() }));
-  }
+  clack.log.info(message);
+  openUrl(REGISTER_URL);
+  clack.log.step(next);
 }

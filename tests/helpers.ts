@@ -61,8 +61,6 @@ export function makeTinifyMock() {
  * the test run, so files that mocked different subsets would depend on load order.
  */
 export const clackMock = {
-  text: mock((_opts?: any): Promise<string | symbol> => Promise.resolve("")),
-  isCancel: mock((_v: unknown) => false),
   progress: mock(() => ({
     start: mock(() => {}),
     advance: mock(() => {}),
@@ -78,9 +76,6 @@ export const clackMock = {
 };
 
 export function resetClackMock() {
-  clackMock.text.mockReset();
-  clackMock.isCancel.mockReset();
-  clackMock.isCancel.mockImplementation(() => false);
   clackMock.progress.mockClear();
   for (const fn of Object.values(clackMock.log)) fn.mockClear();
 }

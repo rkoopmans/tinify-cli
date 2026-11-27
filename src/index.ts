@@ -3,7 +3,6 @@
 import tinify from "tinify";
 
 import pkg from "../package.json";
-import { REGISTER_ENABLED } from "./build-flags";
 import { type CompressOptions, compressFiles } from "./compress";
 import { getApiKey, setApiKey } from "./config";
 import { CliError } from "./errors";
@@ -46,19 +45,11 @@ S3 Upload:
   tinify <files> --output=s3://bucket/path/
   Requires AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY env vars.
   Optional: AWS_REGION (defaults to us-east-1)
-${
-  REGISTER_ENABLED
-    ? `
-Register:
-  tinify register                                Register interactively
-  tinify register --email=<email> --name=<name>  Register non-interactively
-`
-    : ""
-}
+
 Config:
-  export TINIFY_API_KEY=<key>
-  tinify config --key=<key>
-  Get a key: https://tinypng.com/developers
+  tinify register              Get a key at https://tinypng.com/developers
+  tinify config --key=<key>    Save the key
+  export TINIFY_API_KEY=<key>  Or set it in the environment
 `;
 
 type Command = "compress" | "config" | "register";
@@ -71,8 +62,6 @@ export interface ParsedArgs {
   resize?: string;
   method?: string;
   configKey?: string;
-  email?: string;
-  name?: string;
   json: boolean;
   noProgress: boolean;
   dryRun: boolean;
@@ -81,7 +70,7 @@ export interface ParsedArgs {
   version: boolean;
 }
 
-type ValueField = "convert" | "output" | "resize" | "method" | "configKey" | "email" | "name";
+type ValueField = "convert" | "output" | "resize" | "method" | "configKey";
 
 const VALUE_FLAGS: ReadonlyArray<readonly [prefix: string, field: ValueField]> = [
   ["--convert=", "convert"],
@@ -89,8 +78,6 @@ const VALUE_FLAGS: ReadonlyArray<readonly [prefix: string, field: ValueField]> =
   ["--resize=", "resize"],
   ["--method=", "method"],
   ["--key=", "configKey"],
-  ["--email=", "email"],
-  ["--name=", "name"],
 ];
 
 const BOOLEAN_FLAGS: Record<
@@ -159,9 +146,6 @@ export function parseArgs(argv: string[]): ParsedArgs {
   if (parsed.configKey !== undefined && parsed.command !== "config") {
     throw new CliError("--key only works with `tinify config`");
   }
-  if ((parsed.email !== undefined || parsed.name !== undefined) && parsed.command !== "register") {
-    throw new CliError("--email and --name only work with `tinify register`");
-  }
   if (parsed.command !== "compress" && parsed.positional.length > 0) {
     throw new CliError(
       `\`tinify ${parsed.command}\` takes no file arguments. ` +
@@ -209,7 +193,6 @@ export interface Deps {
   register: typeof register;
   createUI: typeof createUI;
   setTinifyKey: (key: string) => void;
-  registerEnabled: boolean;
   isTTY: () => boolean;
 }
 
@@ -224,7 +207,6 @@ const defaultDeps: Deps = {
   setTinifyKey: (key) => {
     tinify.key = key;
   },
-  registerEnabled: REGISTER_ENABLED,
   isTTY,
 };
 
@@ -243,12 +225,7 @@ export async function run(argv: string[], deps: Deps = defaultDeps): Promise<num
   }
 
   if (args.command === "register") {
-    if (!deps.registerEnabled) {
-      throw new CliError(
-        "registration not yet available. Get a key at: https://tinypng.com/developers",
-      );
-    }
-    await deps.register({ email: args.email, name: args.name });
+    deps.register();
     return 0;
   }
 

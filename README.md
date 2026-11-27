@@ -39,7 +39,7 @@ source ~/.zshrc
 
 ## Get an API key
 
-Create a free key at [tinypng.com/developers](https://tinypng.com/developers). It covers 500 compressions per month.
+Create a free key at [tinypng.com/developers](https://tinypng.com/developers). It covers 500 compressions per month. `tinify register` opens that page in your browser, or prints the link when there is no browser to open.
 
 Save it once:
 

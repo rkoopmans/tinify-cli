@@ -64,12 +64,8 @@ describe("parseArgs — subcommands", () => {
     });
   });
 
-  test("register --email --name", () => {
-    expect(parse("register", "--email=test@example.com", "--name=Test")).toMatchObject({
-      command: "register",
-      email: "test@example.com",
-      name: "Test",
-    });
+  test("register", () => {
+    expect(parse("register")).toMatchObject({ command: "register", positional: [] });
   });
 
   test("only the first word can be a subcommand", () => {
@@ -92,8 +88,8 @@ describe("parseArgs — subcommands", () => {
     expect(() => parse("photo.png", "--key=abc")).toThrow("--key only works with `tinify config`");
   });
 
-  test("--email/--name outside `register` throw", () => {
-    expect(() => parse("photo.png", "--email=a@b.c")).toThrow("only work with `tinify register`");
-    expect(() => parse("config", "--name=x")).toThrow("only work with `tinify register`");
+  test("--email/--name are no longer options", () => {
+    expect(() => parse("register", "--email=a@b.c")).toThrow("unknown option: --email=a@b.c");
+    expect(() => parse("register", "--name=x")).toThrow("unknown option: --name=x");
   });
 });
