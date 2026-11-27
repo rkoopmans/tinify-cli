@@ -47,13 +47,17 @@ Save it once:
 tinify config --key=YOUR_KEY
 ```
 
-This writes `~/.config/tinify/config.json`. You only do it once.
+This writes `~/.config/tinify/config.json`, readable only by you. You only do it once.
 
-To check everything is wired up without spending a compression, run a dry run on any image:
+Every run checks the key with Tinify before it uploads anything. A wrong key fails straight away, and the check doesn't count as a compression.
+
+To see what a run would do without calling the API at all (no key needed), add `--dry-run`:
 
 ```bash
-tinify photo.png --dry-run
+tinify ./images --convert=webp --output=./web --dry-run
 ```
+
+It lists each file and where its result would be written.
 
 ## Compressing images
 
@@ -63,7 +67,7 @@ tinify photo.png --dry-run
 tinify photo.png
 ```
 
-**This overwrites `photo.png` in place.** Keep a copy if you need the original.
+**This overwrites `photo.png` in place.** Keep a copy if you need the original. The result is written to a temporary file first and then moved over the original, so an interrupted run never leaves a half-written image.
 
 ### Several images
 
@@ -77,7 +81,7 @@ tinify logo.png header.jpg icon.webp
 tinify ./images
 ```
 
-Subfolders are included. Files that aren't a supported image are skipped.
+Subfolders are included. Files that aren't a supported image are skipped. A file named twice, or included by overlapping arguments such as `./images ./images/icons`, is only compressed once.
 
 ### Without overwriting the originals
 
@@ -111,7 +115,9 @@ With `best`, Tinify compresses to every format it supports and keeps only the sm
 
 ### Name collisions
 
-`--convert` replaces the extension, so two files whose names differ only by extension collide: `pic.avif` and `pic.jxl` both want to become `pic.webp`. `tinify` refuses to overwrite the first result, reports the second as a failure, and exits `1`. Rename one of them, or convert them in separate runs.
+`--convert` replaces the extension, so two files whose names differ only by extension collide: `pic.avif` and `pic.jxl` both want to become `pic.webp`. The same happens with `--output` when two inputs share a name, such as `a/logo.png` and `b/logo.png`. `tinify` refuses to overwrite the first result, reports the second as a failure, and exits `1`. Rename one of them, or process them in separate runs.
+
+The collision is caught before the second file is uploaded, so it costs no credit. The exception is `--convert=best`: the name is only known once Tinify has picked the format.
 
 ### Convert a whole folder into a new one
 
@@ -152,7 +158,7 @@ Pick how the image fills the box with `--method`:
 tinify avatar.jpg --resize=200x200 --method=thumb
 ```
 
-`--method` only works alongside `--resize`.
+`--method` only works alongside `--resize`. Combinations the API would refuse, such as `--method=cover` with one dimension, are rejected before anything is uploaded.
 
 ## Combining
 
@@ -174,9 +180,13 @@ export AWS_REGION=eu-west-1          # optional, defaults to us-east-1
 tinify ./images --output=s3://my-bucket/assets/
 ```
 
-The trailing slash matters. `s3://my-bucket/assets/` treats the path as a folder and appends each filename. Without it, every image is written to that one exact key and they overwrite each other.
+The trailing slash matters. `s3://my-bucket/assets/` treats the path as a folder and appends each file's path, keeping subfolders. Without the slash, the path is one exact key: that works for a single image, and is refused for several, since they would overwrite each other.
 
-Before spending any credits, `tinify` checks that the keys are set and valid and that the bucket exists in that region. Write permission can only be proven by writing, so the first image is uploaded on its own: if that fails, the run stops there — one credit spent, nothing left in your bucket. The role needs `s3:PutObject` and `s3:PutObjectAcl`; no list or delete permission is required.
+With `--convert`, the key gets the new extension (`assets/photo.webp`). `--convert=best` can't upload into a folder, because the extension is only known after converting: pick a format instead.
+
+Before spending any credits, `tinify` checks that the keys are set and valid and that the bucket exists in that region. Write permission can only be proven by writing, so images are uploaded one at a time until the first one succeeds. If an upload fails because of the image itself (for example, an unsupported file), `tinify` reports it and tries the next. Any other failure stops the run there: one credit spent, nothing left in your bucket. The role needs `s3:PutObject` and `s3:PutObjectAcl`; no list or delete permission is required.
+
+Your AWS keys are sent to Tinify, which does the upload. Use keys that can only write to this bucket.
 
 ## Scripting
 
@@ -190,7 +200,9 @@ Force it in a terminal with `--json`.
 
 The shape is always an object with a `results` array. `failures` is present only if something failed, `log` only with `--verbose`, and `dryRun` only with `--dry-run` — so `.results[]` is safe to pipe unconditionally.
 
-`tinify` exits `1` if any file failed, `0` otherwise. A broken image doesn't stop the rest of the run: it's reported, and the other files still compress.
+`tinify` exits `1` if any file failed, `0` otherwise. A broken image doesn't stop the rest of the run: it's reported, and the other files still compress. Results are listed in the order the files were given.
+
+Some errors would hit every remaining file, such as an invalid key or a monthly limit that has run out. Those stop the run. Files that were never sent are listed in `failures` with a message starting `not processed:`, so a script can tell exactly which files to retry.
 
 ## All options
 
@@ -201,6 +213,7 @@ The shape is always an object with a `results` array. `failures` is present only
 | `--method=METHOD`  | `fit`, `scale`, `cover`, or `thumb`. Requires `--resize` |
 | `--output=PATH`    | Write to a folder, or to `s3://bucket/path/`             |
 | `--dry-run`        | List what would happen. No API call, no key needed       |
+| `--`               | Treat everything after it as a file name                 |
 | `--json`           | Force JSON output                                        |
 | `--no-progress`    | Hide the progress bar                                    |
 | `--verbose`, `-v`  | Show per-file detail                                     |
@@ -223,12 +236,16 @@ TINIFY_API_KEY=... tinify ./images --output=./out
 ## Development
 
 ```bash
-bun test          # 171 tests
-bunx tsc --noEmit # typecheck
-make build        # binary at dist/tinify
-make release      # cross-compiled binaries for macOS and Linux
+bun install
+bun test              # unit tests
+bun run typecheck     # tsc --noEmit
+bun run lint          # oxlint
+bun run format        # oxfmt (format:check to verify only)
+make check            # all of the above, as CI runs them
+make build            # binary at dist/tinify
+make release          # macOS + Linux binaries and SHA256SUMS; run on macOS (needs codesign)
 ```
 
 ## License
 
-MIT
+MIT, see [LICENSE](LICENSE).
