@@ -1,22 +1,16 @@
-import { describe, test, expect, beforeEach, afterEach, mock, spyOn } from "bun:test";
-import type { CompressResult } from "../src/compress";
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 
-const clackMock = {
-  progress: mock(() => ({
-    start: mock(() => {}),
-    advance: mock(() => {}),
-    stop: mock(() => {}),
-  })),
-  log: {
-    info: mock(() => {}),
-    success: mock(() => {}),
-    step: mock(() => {}),
-    error: mock(() => {}),
-  },
-};
+import { clackMock, resetClackMock, silenceConsole } from "./helpers";
+
 mock.module("@clack/prompts", () => clackMock);
 
-import { createUI, isTTY, formatResultLine, summaryMessage } from "../src/ui";
+import type { CompressResult, FileFailure } from "../src/compress";
+import { parseOutputTarget } from "../src/output";
+import { createUI, formatResultLine, isTTY, summaryMessage } from "../src/ui";
+
+const inPlace = parseOutputTarget(undefined);
+const toS3 = parseOutputTarget("s3://bucket/");
+const NO_OUTPUT = { size: null, type: null, width: null, height: null };
 
 function makeResult(overrides: Partial<CompressResult> = {}): CompressResult {
   return {
@@ -29,331 +23,276 @@ function makeResult(overrides: Partial<CompressResult> = {}): CompressResult {
   };
 }
 
+const sized = (input: number, output: number) => ({
+  input: { size: input, type: "image/png" },
+  output: { size: output, type: "image/png", width: 800, height: 600 },
+});
+
 describe("formatResultLine", () => {
-  test("dry-run → name + input size only", () => {
-    const r = makeResult({ output: { size: null, type: null, width: null, height: null } });
-    expect(formatResultLine(r, { dryRun: true })).toBe("photo.png  10 KB");
+  test("compressed → sizes and savings", () => {
+    expect(formatResultLine(makeResult(sized(8_000, 3_000)), { output: inPlace })).toBe(
+      "photo.png  8 KB → 3 KB  (63%)",
+    );
   });
 
-  test("S3 output → name → outputPath (no sizes)", () => {
-    const r = makeResult({ outputPath: "s3://bucket/photo.png" });
-    expect(formatResultLine(r, { output: "s3://bucket/" })).toBe("photo.png → s3://bucket/photo.png");
+  test("converted → new name, sizes and savings", () => {
+    const r = makeResult({ outputPath: "/abs/photo.webp", ...sized(10_000, 2_000) });
+    expect(formatResultLine(r, { output: inPlace })).toBe(
+      "photo.png → photo.webp  10 KB → 2 KB  (80%)",
+    );
   });
 
-  test("convert with same dir → name → renamed file with savings", () => {
-    const r = makeResult({
-      outputPath: "/abs/photo.webp",
-      input: { size: 10_000, type: "image/png" },
-      output: { size: 2_000, type: "image/webp", width: 800, height: 600 },
-    });
-    expect(formatResultLine(r, { convert: "webp" }))
-      .toBe("photo.png → photo.webp  10 KB → 2 KB  (80%)");
-  });
-
-  test("convert with subdir → preserves subdir prefix", () => {
+  test("converted in a subfolder → keeps the subfolder in the new name", () => {
     const r = makeResult({
       relativePath: "sub/photo.png",
       path: "/abs/sub/photo.png",
-      outputPath: "/abs/sub/photo.webp",
-      input: { size: 4_096, type: "image/png" },
-      output: { size: 1_024, type: "image/webp", width: 800, height: 600 },
+      outputPath: "/out/sub/photo.webp",
+      ...sized(4_096, 1_024),
     });
-    expect(formatResultLine(r, { convert: "webp" }))
-      .toBe("sub/photo.png → sub/photo.webp  4 KB → 1 KB  (75%)");
+    expect(formatResultLine(r, { output: inPlace })).toBe(
+      "sub/photo.png → sub/photo.webp  4 KB → 1 KB  (75%)",
+    );
   });
 
-  test("convert but outputPath == path → falls through to default branch", () => {
-    // edge: same path means no rename happened — should fall through
-    const r = makeResult({ input: { size: 1_000, type: "image/png" }, output: { size: 500, type: "image/png", width: 800, height: 600 } });
-    expect(formatResultLine(r, { convert: "webp" }))
-      .toBe("photo.png  1000 B → 500 B  (50%)");
+  test("written to another folder under the same name → no arrow", () => {
+    const r = makeResult({ outputPath: "/out/photo.png", ...sized(8_000, 3_000) });
+    expect(formatResultLine(r, { output: inPlace })).toBe("photo.png  8 KB → 3 KB  (63%)");
   });
 
-  test("default → name + sizes + savings", () => {
-    const r = makeResult({ input: { size: 8_000, type: "image/png" }, output: { size: 3_000, type: "image/png", width: 800, height: 600 } });
-    expect(formatResultLine(r, {})).toBe("photo.png  8 KB → 3 KB  (63%)");
+  test("S3 → destination URL, no sizes", () => {
+    const r = makeResult({ outputPath: "s3://bucket/photo.png", output: NO_OUTPUT });
+    expect(formatResultLine(r, { output: toS3 })).toBe("photo.png → s3://bucket/photo.png");
   });
 
-  test("savings is 0% when input.size is 0", () => {
-    const r = makeResult({ input: { size: 0, type: "image/png" }, output: { size: 0, type: "image/png", width: null, height: null } });
-    expect(formatResultLine(r, {})).toBe("photo.png  0 B → 0 B  (0%)");
+  test("0-byte input → 0% savings instead of NaN", () => {
+    expect(formatResultLine(makeResult(sized(0, 0)), { output: inPlace })).toBe(
+      "photo.png  0 B → 0 B  (0%)",
+    );
   });
 
-  test("savings is 0% when output.size is null but reached default branch", () => {
-    // This shouldn't normally happen (null output.size means dry-run or s3),
-    // but the savings() helper handles it defensively.
-    const r = makeResult({ output: { size: null, type: null, width: null, height: null } });
-    // savings returns 0 — we'll see "X → undefined B" if size is null in default branch,
-    // but formatBytes(null!) would format as "null B". This case is unreachable in practice.
-    // We just verify savings() doesn't throw on null output size via the dry-run branch.
-    expect(formatResultLine(r, { dryRun: true })).toContain("photo.png");
+  test("no output size outside a dry run → input size only, never 'null B'", () => {
+    const line = formatResultLine(makeResult({ output: NO_OUTPUT }), { output: inPlace });
+    expect(line).toBe("photo.png  10 KB");
+  });
+
+  describe("dry run", () => {
+    const dryRun = true;
+
+    test("→ name and input size", () => {
+      const r = makeResult({ output: NO_OUTPUT });
+      expect(formatResultLine(r, { dryRun, output: inPlace })).toBe("photo.png  10 KB");
+    });
+
+    test("converting → the planned name", () => {
+      const r = makeResult({ outputPath: "/abs/photo.jxl", output: NO_OUTPUT });
+      expect(formatResultLine(r, { dryRun, output: inPlace })).toBe("photo.png → photo.jxl  10 KB");
+    });
+
+    test("--convert=best → says the API picks the format", () => {
+      const r = makeResult({ outputPath: null, output: NO_OUTPUT });
+      expect(formatResultLine(r, { dryRun, output: inPlace })).toBe(
+        "photo.png → (format chosen by Tinify)  10 KB",
+      );
+    });
+
+    test("S3 → planned URL and input size", () => {
+      const r = makeResult({ outputPath: "s3://bucket/photo.png", output: NO_OUTPUT });
+      expect(formatResultLine(r, { dryRun, output: toS3 })).toBe(
+        "photo.png → s3://bucket/photo.png  10 KB",
+      );
+    });
   });
 });
 
 describe("summaryMessage", () => {
-  test("dry-run → [DRY RUN] N images would be processed", () => {
-    expect(summaryMessage(3, { dryRun: true }, 0)).toBe("[DRY RUN] 3 images would be processed");
-  });
-
-  test("S3 → N images uploaded", () => {
-    expect(summaryMessage(2, { output: "s3://bucket/path/" }, 0)).toBe("2 images uploaded");
-  });
-
-  test("resize + convert → N images resized and converted", () => {
-    expect(summaryMessage(4, { resize: { method: "fit", width: 800 }, convert: "webp" }, 0))
-      .toBe("4 images resized and converted");
-  });
-
-  test("resize only → N images resized", () => {
-    expect(summaryMessage(1, { resize: { method: "fit", width: 800 } }, 0))
-      .toBe("1 image resized");
-  });
-
-  test("convert only → N images converted", () => {
-    expect(summaryMessage(5, { convert: "avif" }, 0)).toBe("5 images converted");
-  });
-
-  test("default → N images compressed, saved X total", () => {
-    expect(summaryMessage(2, {}, 5_000)).toBe("2 images compressed, saved 5 KB total");
-  });
-
-  test("singular 'image' for count=1", () => {
-    expect(summaryMessage(1, {}, 1024)).toBe("1 image compressed, saved 1 KB total");
-  });
-
-  test("plural 'images' for count=0", () => {
-    expect(summaryMessage(0, {}, 0)).toBe("0 images compressed, saved 0 B total");
+  test.each([
+    [3, { dryRun: true, output: inPlace }, 0, "[DRY RUN] 3 images would be processed"],
+    [2, { output: toS3 }, 0, "2 images uploaded"],
+    [
+      4,
+      { output: inPlace, resize: { method: "fit" as const, width: 800 }, convert: "webp" as const },
+      0,
+      "4 images resized and converted",
+    ],
+    [1, { output: inPlace, resize: { method: "fit" as const, width: 800 } }, 0, "1 image resized"],
+    [5, { output: inPlace, convert: "avif" as const }, 0, "5 images converted"],
+    [2, { output: inPlace }, 5_000, "2 images compressed, saved 5 KB total"],
+    [1, { output: inPlace }, 1024, "1 image compressed, saved 1 KB total"],
+    [0, { output: inPlace }, 0, "0 images compressed, saved 0 B total"],
+  ])("%d images, %o → %s", (count, options, saved, expected) => {
+    expect(summaryMessage(count, options, saved)).toBe(expected);
   });
 });
 
 describe("isTTY", () => {
-  let origIsTty: typeof process.stdout.isTTY;
-
+  let original: typeof process.stdout.isTTY;
   beforeEach(() => {
-    origIsTty = process.stdout.isTTY;
+    original = process.stdout.isTTY;
   });
-
   afterEach(() => {
-    process.stdout.isTTY = origIsTty;
+    process.stdout.isTTY = original;
   });
 
-  test("returns true when stdout is TTY", () => {
+  test("follows process.stdout.isTTY, treating undefined as false", () => {
     process.stdout.isTTY = true;
     expect(isTTY()).toBe(true);
-  });
-
-  test("returns false when stdout is not TTY", () => {
-    process.stdout.isTTY = false;
-    expect(isTTY()).toBe(false);
-  });
-
-  test("returns false when stdout.isTTY is undefined", () => {
-    process.stdout.isTTY = undefined as any;
+    process.stdout.isTTY = undefined as never;
     expect(isTTY()).toBe(false);
   });
 });
 
-describe("createUI (JSON mode)", () => {
-  let logSpy: ReturnType<typeof spyOn>;
-  let errSpy: ReturnType<typeof spyOn>;
+describe("JSON mode", () => {
+  let consoleSpy: ReturnType<typeof silenceConsole>;
+  const failure: FileFailure = { path: "bad.png", message: "boom" };
 
   beforeEach(() => {
-    logSpy = spyOn(console, "log").mockImplementation(() => {});
-    errSpy = spyOn(console, "error").mockImplementation(() => {});
+    consoleSpy = silenceConsole();
   });
+  afterEach(() => consoleSpy.restore());
 
-  afterEach(() => {
-    logSpy.mockRestore();
-    errSpy.mockRestore();
-  });
+  const printed = () => JSON.parse(consoleSpy.log.mock.calls[0]![0] as string);
 
-  test("lifecycle methods are no-ops", () => {
+  test("prints nothing until finish", () => {
     const ui = createUI("json", { progress: true });
-    expect(() => {
-      ui.start(5);
-      ui.onFileComplete(makeResult());
-      ui.onFileError("foo.png", new Error("bad"));
-    }).not.toThrow();
-    expect(logSpy).not.toHaveBeenCalled();
+    ui.start(5);
+    ui.onFileComplete(makeResult());
+    ui.onFileError("foo.png", new Error("bad"));
+    expect(consoleSpy.log).not.toHaveBeenCalled();
   });
 
-  test("finish prints results as JSON to stdout", () => {
-    const ui = createUI("json", { progress: true });
+  test("finish prints {results} — no failures key when nothing failed", () => {
     const r = makeResult();
-    ui.finish([r], { ui } as any);
-    expect(logSpy).toHaveBeenCalledWith(JSON.stringify({ results: [r] }));
+    createUI("json", { progress: true }).finish(
+      { results: [r], failures: [] },
+      { output: inPlace },
+    );
+    expect(printed()).toEqual({ results: [r] });
   });
 
-  test("finish with dryRun wraps in {dryRun:true, results}", () => {
-    const ui = createUI("json", { progress: true });
+  test("dry run adds dryRun: true", () => {
     const r = makeResult();
-    ui.finish([r], { ui, dryRun: true } as any);
-    const printed = JSON.parse(logSpy.mock.calls[0][0] as string);
-    expect(printed).toEqual({ dryRun: true, results: [r] });
+    createUI("json", { progress: true }).finish(
+      { results: [r], failures: [] },
+      { dryRun: true, output: inPlace },
+    );
+    expect(printed()).toEqual({ dryRun: true, results: [r] });
   });
 
-  test("verbose=true includes log entries in output", () => {
+  test("failures (including files never processed) are printed as given", () => {
+    const skipped = { path: "c.png", message: "not processed: stopped" };
+    createUI("json", { progress: true }).finish(
+      { results: [], failures: [failure, skipped] },
+      { output: inPlace },
+    );
+    expect(printed()).toEqual({ results: [], failures: [failure, skipped] });
+  });
+
+  test("--verbose adds the log, only when there is one", () => {
     const ui = createUI("json", { progress: true, verbose: true });
     ui.verbose("uploading foo");
     ui.verbose("done");
-    ui.finish([makeResult()], { ui } as any);
-    const printed = JSON.parse(logSpy.mock.calls[0][0] as string);
-    expect(printed.log).toEqual(["uploading foo", "done"]);
+    ui.finish({ results: [], failures: [] }, { output: inPlace });
+    expect(printed().log).toEqual(["uploading foo", "done"]);
+
+    consoleSpy.log.mockClear();
+    createUI("json", { progress: true, verbose: true }).finish(
+      { results: [], failures: [] },
+      { output: inPlace },
+    );
+    expect(printed()).not.toHaveProperty("log");
   });
 
-  test("verbose=true with no log entries → no log field", () => {
-    const ui = createUI("json", { progress: true, verbose: true });
-    ui.finish([makeResult()], { ui } as any);
-    const printed = JSON.parse(logSpy.mock.calls[0][0] as string);
-    expect(printed.log).toBeUndefined();
-  });
-
-  test("verbose=false ignores verbose calls", () => {
-    const ui = createUI("json", { progress: true, verbose: false });
+  test("without --verbose, verbose messages are dropped", () => {
+    const ui = createUI("json", { progress: true });
     ui.verbose("should not appear");
-    ui.finish([makeResult()], { ui } as any);
-    const printed = JSON.parse(logSpy.mock.calls[0][0] as string);
-    expect(printed.log).toBeUndefined();
+    ui.finish({ results: [], failures: [] }, { output: inPlace });
+    expect(printed()).not.toHaveProperty("log");
   });
 
   test("error writes to stderr", () => {
-    const ui = createUI("json", { progress: true });
-    ui.error("something broke");
-    expect(errSpy).toHaveBeenCalledWith("something broke");
-  });
-
-  test("finish surfaces failures recorded via onFileError", () => {
-    const ui = createUI("json", { progress: true });
-    ui.onFileError("bad.png", new Error("boom"));
-    ui.finish([makeResult()], { ui } as any);
-    const printed = JSON.parse(logSpy.mock.calls[0][0] as string);
-    expect(printed.results).toHaveLength(1);
-    expect(printed.failures).toEqual([{ path: "bad.png", message: "boom" }]);
-  });
-
-  test("no failures → results key present, no failures key", () => {
-    const ui = createUI("json", { progress: true });
-    const r = makeResult();
-    ui.finish([r], { ui } as any);
-    const payload = JSON.parse(logSpy.mock.calls[0]![0] as string);
-    expect(payload.results).toEqual([r] as any);
-    expect(payload).not.toHaveProperty("failures");
+    createUI("json", { progress: true }).error("something broke");
+    expect(consoleSpy.error).toHaveBeenCalledWith("something broke");
   });
 });
 
-describe("createUI (TUI mode)", () => {
-  let barInstance: { start: ReturnType<typeof mock>; advance: ReturnType<typeof mock>; stop: ReturnType<typeof mock> };
-  let errSpy: ReturnType<typeof spyOn>;
+describe("TUI mode", () => {
+  const bar = { start: mock(() => {}), advance: mock(() => {}), stop: mock(() => {}) };
 
   beforeEach(() => {
-    barInstance = {
-      start: mock(() => {}),
-      advance: mock(() => {}),
-      stop: mock(() => {}),
-    };
-    clackMock.progress.mockImplementation(() => barInstance as any);
-    clackMock.log.info.mockClear();
-    clackMock.log.success.mockClear();
-    clackMock.log.step.mockClear();
-    clackMock.log.error.mockClear();
-    clackMock.progress.mockClear();
-    errSpy = spyOn(console, "error").mockImplementation(() => {});
+    resetClackMock();
+    for (const fn of Object.values(bar)) fn.mockClear();
+    clackMock.progress.mockImplementation(() => bar);
   });
 
-  afterEach(() => {
-    errSpy.mockRestore();
-  });
-
-  test("start creates progress bar when progress=true", () => {
-    const ui = createUI("tui", { progress: true });
-    ui.start(7);
+  test("start shows a progress bar sized to the file count", () => {
+    createUI("tui", { progress: true }).start(7);
     expect(clackMock.progress).toHaveBeenCalledWith({ max: 7 });
-    expect(barInstance.start).toHaveBeenCalledWith("Compressing...");
+    expect(bar.start).toHaveBeenCalledWith("Compressing...");
   });
 
-  test("start does not create progress bar when progress=false", () => {
+  test("--no-progress → no bar, and completing files is still fine", () => {
     const ui = createUI("tui", { progress: false });
     ui.start(3);
+    ui.onFileComplete(makeResult());
     expect(clackMock.progress).not.toHaveBeenCalled();
   });
 
-  test("onFileComplete advances the bar with relativePath", () => {
+  test("completed and failed files both advance the bar", () => {
     const ui = createUI("tui", { progress: true });
     ui.start(2);
     ui.onFileComplete(makeResult({ relativePath: "sub/a.png" }));
-    expect(barInstance.advance).toHaveBeenCalledWith(1, "sub/a.png");
+    ui.onFileError("b.png", new Error("boom"));
+    expect(bar.advance).toHaveBeenCalledWith(1, "sub/a.png");
+    expect(bar.advance).toHaveBeenCalledWith(1, "b.png");
+    expect(clackMock.log.error).toHaveBeenCalledWith("tinify: b.png: boom");
   });
 
-  test("onFileComplete is no-op when there's no bar", () => {
-    const ui = createUI("tui", { progress: false });
-    // no start() call → no bar
-    expect(() => ui.onFileComplete(makeResult())).not.toThrow();
-    expect(barInstance.advance).not.toHaveBeenCalled();
-  });
-
-  test("onFileError logs via clack.log.error", () => {
+  test("finish stops the bar, lists results, and totals the savings", () => {
     const ui = createUI("tui", { progress: true });
-    ui.onFileError("/abs/a.png", new Error("boom"));
-    expect(clackMock.log.error).toHaveBeenCalledWith("tinify: /abs/a.png: boom");
+    ui.start(2);
+    const a = makeResult({ relativePath: "a.png", ...sized(1_000, 400) });
+    const b = makeResult({ relativePath: "b.png", ...sized(3_000, 1_000) });
+    ui.finish({ results: [a, b], failures: [] }, { output: inPlace });
+
+    expect(bar.stop).toHaveBeenCalled();
+    expect(clackMock.log.info).toHaveBeenCalledWith(
+      "a.png  1000 B → 400 B  (60%)\nb.png  3 KB → 1000 B  (67%)",
+    );
+    // (1000 - 400) + (3000 - 1000) = 2600 B
+    expect(clackMock.log.success).toHaveBeenCalledWith("2 images compressed, saved 3 KB total");
+    expect(clackMock.log.warn).not.toHaveBeenCalled();
   });
 
-  test("finish stops the bar, prints lines, and uses log.success by default", () => {
-    const ui = createUI("tui", { progress: true });
-    ui.start(1);
-    const r = makeResult({ input: { size: 8_000, type: "image/png" }, output: { size: 3_000, type: "image/png", width: 800, height: 600 } });
-    ui.finish([r], { ui } as any);
-
-    expect(barInstance.stop).toHaveBeenCalled();
-    expect(clackMock.log.info).toHaveBeenCalledWith("photo.png  8 KB → 3 KB  (63%)");
-    expect(clackMock.log.success).toHaveBeenCalledWith("1 image compressed, saved 5 KB total");
-    expect(clackMock.log.step).not.toHaveBeenCalled();
+  test("finish reports how many files failed", () => {
+    createUI("tui", { progress: false }).finish(
+      { results: [], failures: [failureOf("a.png"), failureOf("b.png")] },
+      { output: inPlace },
+    );
+    expect(clackMock.log.warn).toHaveBeenCalledWith("2 files failed");
+    expect(clackMock.log.info).not.toHaveBeenCalled();
   });
 
-  test("finish routes to log.step on dry-run", () => {
-    const ui = createUI("tui", { progress: false });
-    const r = makeResult({ output: { size: null, type: null, width: null, height: null } });
-    ui.finish([r], { ui, dryRun: true } as any);
+  test("dry run → summary as a step, not a success", () => {
+    createUI("tui", { progress: false }).finish(
+      { results: [makeResult({ output: NO_OUTPUT })], failures: [] },
+      { dryRun: true, output: inPlace },
+    );
     expect(clackMock.log.step).toHaveBeenCalledWith("[DRY RUN] 1 image would be processed");
     expect(clackMock.log.success).not.toHaveBeenCalled();
   });
 
-  test("finish with multiple results tallies totals correctly", () => {
-    const ui = createUI("tui", { progress: false });
-    const r1 = makeResult({ relativePath: "a.png", input: { size: 1_000, type: "image/png" }, output: { size: 400, type: "image/png", width: 800, height: 600 } });
-    const r2 = makeResult({ relativePath: "b.png", input: { size: 3_000, type: "image/png" }, output: { size: 1_000, type: "image/png", width: 800, height: 600 } });
-    ui.finish([r1, r2], { ui } as any);
-    // saved = (1000 + 3000) - (400 + 1000) = 2600 → 3 KB
-    expect(clackMock.log.success).toHaveBeenCalledWith(expect.stringMatching(/saved 3 KB total$/));
-  });
-
-  test("finish skips null output.size entries in tally without crashing", () => {
-    const ui = createUI("tui", { progress: false });
-    const dryR = makeResult({ output: { size: null, type: null, width: null, height: null } });
-    ui.finish([dryR], { ui, dryRun: true } as any);
-    expect(clackMock.log.step).toHaveBeenCalled();
-  });
-
-  test("finish with no results → no empty info block", () => {
-    const ui = createUI("tui", { progress: false });
-    ui.finish([], { ui, output: "s3://bucket/" });
-    expect(clackMock.log.info).not.toHaveBeenCalled();
-  });
-
-  test("error writes via clack.log.error", () => {
-    const ui = createUI("tui", { progress: true });
-    ui.error("bad thing");
+  test("error → clack.log.error; verbose → stderr only with --verbose", () => {
+    const errSpy = spyOn(console, "error").mockImplementation(() => {});
+    createUI("tui", { progress: true }).error("bad thing");
     expect(clackMock.log.error).toHaveBeenCalledWith("bad thing");
-  });
 
-  test("verbose writes to stderr when verbose=true", () => {
-    const ui = createUI("tui", { progress: true, verbose: true });
-    ui.verbose("hello");
-    expect(errSpy).toHaveBeenCalledWith("hello");
-  });
-
-  test("verbose ignored when verbose=false", () => {
-    const ui = createUI("tui", { progress: true, verbose: false });
-    ui.verbose("hello");
-    expect(errSpy).not.toHaveBeenCalled();
+    createUI("tui", { progress: true }).verbose("quiet");
+    createUI("tui", { progress: true, verbose: true }).verbose("loud");
+    expect(errSpy.mock.calls).toEqual([["loud"]]);
+    errSpy.mockRestore();
   });
 });
+
+function failureOf(path: string): FileFailure {
+  return { path, message: "boom" };
+}

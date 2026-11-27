@@ -1,20 +1,29 @@
-import tinify from "tinify";
-import { stat, mkdir } from "fs/promises";
-import { basename, dirname, extname, join } from "path";
-import { convertMime, mimeForFile, type ConvertFormat } from "./formats";
-import type { ResolvedFile } from "./files";
-import type { UI } from "./ui";
-import { preflightS3, s3Credentials, type S3Credentials, type S3Preflight } from "./s3";
+import { stat } from "node:fs/promises";
 
-export interface ResizeOptions {
-  method: "fit" | "cover" | "scale" | "thumb";
-  width?: number;
-  height?: number;
-}
+import tinify from "tinify";
+
+import { formatBytes } from "./bytes";
+import { CliError } from "./errors";
+import type { ResolvedFile } from "./files";
+import { type ConvertFormat, convertMime, mimeForFile } from "./formats";
+import {
+  isS3Folder,
+  OutputClaims,
+  OutputCollisionError,
+  type OutputTarget,
+  resolveOutputPath,
+  resolveS3Path,
+  type S3Target,
+  s3Url,
+} from "./output";
+import type { ResizeOptions } from "./resize";
+import { preflightS3, type S3Credentials, type S3Preflight, s3Credentials } from "./s3";
+import type { UI } from "./ui";
+import { writeFileAtomic } from "./write-file";
 
 export interface CompressOptions {
+  output: OutputTarget;
   convert?: ConvertFormat;
-  output?: string;
   resize?: ResizeOptions;
   dryRun?: boolean;
   ui: UI;
@@ -23,9 +32,15 @@ export interface CompressOptions {
 /** Mirrors the Tinify API response shape, plus path metadata for CLI use. */
 export interface CompressResult {
   input: { size: number; type: string };
-  output: { size: number | null; type: string | null; width: number | null; height: number | null };
+  output: {
+    size: number | null;
+    type: string | null;
+    width: number | null;
+    height: number | null;
+  };
   path: string;
-  outputPath: string;
+  /** Null only in a dry run with --convert=best, where the API picks the extension. */
+  outputPath: string | null;
   relativePath: string;
 }
 
@@ -34,180 +49,258 @@ export interface FileFailure {
   message: string;
 }
 
-export function formatBytes(bytes: number): string {
-  if (bytes >= 1_048_576) return (bytes / 1_048_576).toFixed(1) + " MB";
-  if (bytes >= 1_024) return (bytes / 1_024).toFixed(0) + " KB";
-  return bytes + " B";
+export interface CompressSummary {
+  results: CompressResult[];
+  failures: FileFailure[];
+}
+
+const CONCURRENCY = 2;
+
+const NO_OUTPUT: CompressResult["output"] = { size: null, type: null, width: null, height: null };
+
+interface Job {
+  index: number;
+  file: ResolvedFile;
+  /** Null when converting locally with --convert=best: the API picks the extension. */
+  outputPath: string | null;
+}
+
+/**
+ * The extension a converted file gets, when known before converting. Tinify
+ * names converted files by media subtype (image/webp → .webp), which is the
+ * format name; with `best` the API picks the format.
+ */
+function knownExtension(convert: ConvertFormat | undefined): string | undefined {
+  return convert === "best" ? undefined : convert;
+}
+
+function plannedOutputPath(file: ResolvedFile, options: CompressOptions): string | null {
+  const target = options.output;
+  const ext = knownExtension(options.convert);
+  if (target.kind === "s3") return s3Url(resolveS3Path(file, target, ext));
+  return options.convert === "best" ? null : resolveOutputPath(file, target, ext);
+}
+
+/** Rejects S3 runs that could only overwrite each other or fail, before any credit is spent. */
+function checkS3Output(target: S3Target, files: ResolvedFile[], options: CompressOptions) {
+  if (!isS3Folder(target) && files.length > 1) {
+    throw new CliError(
+      `--output=${s3Url(`${target.bucket}/${target.key}`)} has no trailing slash, so all ` +
+        `${files.length} files would be written to that one key. ` +
+        "Add a trailing slash to upload into a folder.",
+    );
+  }
+  if (isS3Folder(target) && options.convert === "best") {
+    throw new CliError(
+      "--convert=best can't upload to an S3 folder: the file extension is only known after " +
+        "converting. Pick a format, e.g. --convert=webp.",
+    );
+  }
+  return s3Credentials();
+}
+
+/** Errors caused by the input file itself. They say nothing about the account or the bucket. */
+function isFileSpecific(err: Error): boolean {
+  if (err instanceof OutputCollisionError) return true;
+  if (err instanceof tinify.Error) {
+    // 413: too large; 415: not a supported image.
+    return err instanceof tinify.ClientError && (err.status === 413 || err.status === 415);
+  }
+  // Local I/O errors (ENOENT, EACCES, ...) carry an errno code.
+  return typeof (err as NodeJS.ErrnoException).code === "string";
+}
+
+/**
+ * Returns why the run must stop after `err`, or undefined to carry on with the
+ * next file. Stopping is for errors every remaining file would hit too.
+ */
+function abortReason(err: Error, probingS3: boolean): string | undefined {
+  if (err instanceof tinify.AccountError) return `Tinify rejected the request: ${err.message}`;
+  if (probingS3 && !isFileSpecific(err)) {
+    return (
+      `first S3 upload failed (${err.message}). Check the bucket permissions, ` +
+      "or rerun with --output=<dir> to save locally"
+    );
+  }
+  return undefined;
+}
+
+/** Values tagged with their input's position, back in input order. */
+function byIndex<T>(entries: Array<[number, T]>): T[] {
+  return entries.toSorted(([a], [b]) => a - b).map(([, value]) => value);
+}
+
+function toError(err: unknown): Error {
+  return err instanceof Error ? err : new Error(String(err));
 }
 
 async function compressFile(
-  file: ResolvedFile,
+  job: Job,
   options: CompressOptions,
-  claimed: Set<string>,
-  s3Creds?: S3Credentials
+  claims: OutputClaims,
+  s3?: S3Credentials,
 ): Promise<CompressResult> {
+  const { file } = job;
   const { filePath, relativePath } = file;
-  const inputSize = (await stat(filePath)).size;
-  const inputType = mimeForFile(filePath);
+  const { ui } = options;
+  const target = options.output;
+  const input = { size: (await stat(filePath)).size, type: mimeForFile(filePath) };
 
   if (options.dryRun) {
-    options.ui.verbose(`[dry-run] ${relativePath} (${formatBytes(inputSize)})`);
-    return {
-      input: { size: inputSize, type: inputType },
-      output: { size: null, type: null, width: null, height: null },
-      path: filePath, outputPath: filePath, relativePath,
-    };
+    ui.verbose(`[dry-run] ${relativePath} (${formatBytes(input.size)})`);
+    return { input, output: NO_OUTPUT, path: filePath, outputPath: job.outputPath, relativePath };
   }
 
   const t0 = performance.now();
-  options.ui.verbose(`Uploading ${relativePath} (${formatBytes(inputSize)})`);
+  ui.verbose(`Uploading ${relativePath} (${formatBytes(input.size)})`);
   let source = tinify.fromFile(filePath);
 
   if (options.convert) {
     // tinify's bundled types predate JPEG XL; the API accepts image/jxl.
     source = source.convert({ type: convertMime(options.convert) as never });
-    options.ui.verbose(`Converting ${relativePath} to ${options.convert}`);
+    ui.verbose(`Converting ${relativePath} to ${options.convert}`);
   }
 
   if (options.resize) {
-    source = source.resize(options.resize as any);
-    options.ui.verbose(`Resizing ${relativePath}: ${options.resize.method} ${options.resize.width ?? ""}x${options.resize.height ?? ""}`);
+    const { method, width, height } = options.resize;
+    source = source.resize(options.resize);
+    ui.verbose(`Resizing ${relativePath}: ${method} ${width ?? ""}x${height ?? ""}`);
   }
 
-  let outputPath: string;
-
-  if (s3Creds) {
-    const s3Path = options.output!.slice(5); // remove "s3://"
-    const fullS3Path = s3Path.endsWith("/")
-      ? s3Path + relativePath
-      : s3Path;
-
-    options.ui.verbose(`Storing ${relativePath} to S3: ${fullS3Path}`);
+  if (target.kind === "s3") {
+    if (!s3) throw new Error("S3 output without credentials");
+    const path = resolveS3Path(file, target, knownExtension(options.convert));
+    ui.verbose(`Storing ${relativePath} to ${s3Url(path)}`);
     const meta = source.store({
       service: "s3",
-      aws_access_key_id: s3Creds.accessKeyId,
-      aws_secret_access_key: s3Creds.secretAccessKey,
-      region: s3Creds.region,
-      path: fullS3Path,
+      aws_access_key_id: s3.accessKeyId,
+      aws_secret_access_key: s3.secretAccessKey,
+      region: s3.region,
+      path,
     });
-    const [, width, height] = await Promise.all([
-      meta.location(),
-      meta.width(),
-      meta.height(),
-    ]);
-    outputPath = `s3://${fullS3Path}`;
-    options.ui.verbose(`Completed ${relativePath} in ${Math.round(performance.now() - t0)}ms`);
-
+    const [width, height] = await Promise.all([meta.width(), meta.height()]);
+    ui.verbose(`Completed ${relativePath} in ${Math.round(performance.now() - t0)}ms`);
     return {
-      input: { size: inputSize, type: inputType },
+      input,
       output: { size: null, type: null, width: width ?? null, height: height ?? null },
-      path: filePath, outputPath, relativePath,
+      path: filePath,
+      outputPath: s3Url(path),
+      relativePath,
     };
   }
 
   const result = source.result();
-
-  if (options.convert) {
+  let outputPath = job.outputPath;
+  if (outputPath === null) {
+    // --convert=best: the path is only known once the API has picked the format,
+    // so this collision check can't happen before the upload like the others.
     const ext = await result.extension();
-    const name = basename(filePath, extname(filePath));
-    if (options.output) {
-      const relDir = dirname(relativePath);
-      const dir = relDir === "." ? options.output : join(options.output, relDir);
-      await mkdir(dir, { recursive: true });
-      outputPath = join(dir, `${name}.${ext}`);
-    } else {
-      outputPath = join(dirname(filePath), `${name}.${ext}`);
-    }
-  } else if (options.output) {
-    const relDir = dirname(relativePath);
-    const dir = relDir === "." ? options.output : join(options.output, relDir);
-    await mkdir(dir, { recursive: true });
-    outputPath = join(dir, basename(filePath));
-  } else {
-    outputPath = filePath;
+    if (!ext) throw new Error("Tinify did not report the converted format");
+    outputPath = resolveOutputPath(file, target, ext);
+    claims.claim(outputPath, file);
   }
 
-  // Two inputs can map to one output ("pic.avif" and "pic.jxl" both convert to
-  // "pic.webp"). Files run concurrently, so the loser was silently overwritten
-  // and which one survived was a race. Refuse rather than destroy an image.
-  if (claimed.has(outputPath)) {
-    throw new Error(
-      `output collision: would overwrite ${outputPath}, already written by another input in this run`
-    );
-  }
-  claimed.add(outputPath);
+  await writeFileAtomic(outputPath, await result.toBuffer());
 
-  await result.toFile(outputPath);
-
-  const [outputSize, outputType, width, height] = await Promise.all([
+  const [size, type, width, height] = await Promise.all([
     result.size(),
     result.mediaType(),
     result.width(),
     result.height(),
   ]);
 
-  options.ui.verbose(`Completed ${relativePath} in ${Math.round(performance.now() - t0)}ms`);
+  ui.verbose(`Completed ${relativePath} in ${Math.round(performance.now() - t0)}ms`);
 
   return {
-    input: { size: inputSize, type: inputType },
-    output: { size: outputSize ?? null, type: outputType ?? null, width: width ?? null, height: height ?? null },
-    path: filePath, outputPath, relativePath,
+    input,
+    output: {
+      size: size ?? null,
+      type: type ?? null,
+      width: width ?? null,
+      height: height ?? null,
+    },
+    path: filePath,
+    outputPath,
+    relativePath,
   };
 }
 
 export async function compressFiles(
   files: ResolvedFile[],
   options: CompressOptions,
-  preflight: S3Preflight = preflightS3
-): Promise<{ results: CompressResult[]; failures: FileFailure[] }> {
+  preflight: S3Preflight = preflightS3,
+): Promise<CompressSummary> {
+  const { ui } = options;
+  const target = options.output;
+
   // tinify.fromFile() uploads (and bills) immediately, so everything that can be
   // checked without spending a credit is checked here, before the first file.
-  const s3Creds = options.output?.startsWith("s3://") ? s3Credentials() : undefined;
-  if (s3Creds && !options.dryRun) {
-    await preflight(options.output!.slice(5).split("/")[0]!, s3Creds);
+  const s3 = target.kind === "s3" ? checkS3Output(target, files, options) : undefined;
+  if (target.kind === "s3" && s3 && !options.dryRun) await preflight(target.bucket, s3);
+
+  const done: Array<[number, CompressResult]> = [];
+  const failed: Array<[number, FileFailure]> = [];
+  const fail = (index: number, file: ResolvedFile, err: Error) => {
+    ui.onFileError(file.relativePath, err);
+    failed.push([index, { path: file.relativePath, message: err.message }]);
+  };
+
+  ui.start(files.length);
+
+  const claims = new OutputClaims();
+  const jobs: Job[] = [];
+  files.forEach((file, index) => {
+    const outputPath = plannedOutputPath(file, options);
+    try {
+      if (outputPath !== null) claims.claim(outputPath, file);
+      jobs.push({ index, file, outputPath });
+    } catch (err) {
+      fail(index, file, toError(err));
+    }
+  });
+
+  // S3 write permission can only be proven by a write, so uploads go one at a
+  // time until one succeeds: a broken role costs one credit, not one per file.
+  let probingS3 = s3 !== undefined && !options.dryRun;
+  let stopReason: string | undefined;
+
+  const run = async (job: Job) => {
+    try {
+      const result = await compressFile(job, options, claims, s3);
+      done.push([job.index, result]);
+      ui.onFileComplete(result);
+      probingS3 = false;
+    } catch (e) {
+      const err = toError(e);
+      fail(job.index, job.file, err);
+      stopReason ??= abortReason(err, probingS3);
+    }
+  };
+
+  const running = new Set<Promise<void>>();
+  let next = 0;
+  while (next < jobs.length) {
+    if (stopReason !== undefined) break;
+    if (running.size >= (probingS3 ? 1 : CONCURRENCY)) {
+      await Promise.race(running);
+      continue;
+    }
+    const job = jobs[next++];
+    if (!job) break;
+    const task: Promise<void> = run(job).finally(() => running.delete(task));
+    running.add(task);
+  }
+  await Promise.all(running);
+
+  const skipped = jobs.slice(next);
+  if (stopReason !== undefined && skipped.length > 0) {
+    ui.error(`tinify: ${stopReason}. Stopped; ${skipped.length} file(s) not processed.`);
+    for (const { index, file } of skipped) {
+      failed.push([index, { path: file.relativePath, message: `not processed: ${stopReason}` }]);
+    }
   }
 
-  const concurrency = 2;
-  const results: CompressResult[] = [];
-  const failures: FileFailure[] = [];
-  const claimed = new Set<string>();
-
-  options.ui.start(files.length);
-
-  for (let i = 0; i < files.length; ) {
-    // S3 write permission can only be proven by a write, so the first upload goes
-    // alone: a broken role costs one credit instead of one per file.
-    const batch = files.slice(i, i + (s3Creds && i === 0 ? 1 : concurrency));
-    i += batch.length;
-    // A single bad file must not abort the batch: catch per-file, report, continue.
-    const settled = await Promise.all(
-      batch.map(async (file) => {
-        try {
-          const result = await compressFile(file, options, claimed, s3Creds);
-          return { ok: true as const, file, result };
-        } catch (err) {
-          return { ok: false as const, file, error: err as Error };
-        }
-      })
-    );
-    for (const item of settled) {
-      if (item.ok) {
-        results.push(item.result);
-        options.ui.onFileComplete(item.result);
-      } else {
-        options.ui.onFileError(item.file.relativePath, item.error);
-        failures.push({ path: item.file.relativePath, message: item.error.message });
-      }
-    }
-    if (s3Creds && results.length === 0 && failures.length > 0) {
-      options.ui.error(
-        "tinify: first S3 upload failed — aborting to avoid spending credits. " +
-        "Fix the bucket permissions, or rerun with --output=<dir> to save locally."
-      );
-      break;
-    }
-  }
-
-  options.ui.finish(results, options);
-  return { results, failures };
+  const summary = { results: byIndex(done), failures: byIndex(failed) };
+  ui.finish(summary, options);
+  return summary;
 }

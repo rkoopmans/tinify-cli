@@ -1,7 +1,8 @@
-import { stat, readdir } from "fs/promises";
-import { join, resolve, relative, basename } from "path";
+import { readdir, stat } from "node:fs/promises";
+import { basename, join, relative, resolve } from "node:path";
+
+import { CliError } from "./errors";
 import { isSupportedImage } from "./formats";
-import type { UI } from "./ui";
 
 export interface ResolvedFile {
   filePath: string;
@@ -22,9 +23,19 @@ async function walkDir(dir: string): Promise<string[]> {
   return results;
 }
 
-export async function resolveFiles(inputs: string[], ui?: UI): Promise<ResolvedFile[]> {
-  const files: ResolvedFile[] = [];
-  const warn = (msg: string) => ui ? ui.error(msg) : console.error(msg);
+/**
+ * Expands the command-line inputs into image files. A file named twice, or
+ * reached through overlapping inputs (`dir dir/sub`), is listed once — the first
+ * time it is reached — so it is never uploaded (and billed) twice.
+ */
+export async function resolveFiles(
+  inputs: string[],
+  warn: (message: string) => void,
+): Promise<ResolvedFile[]> {
+  const files = new Map<string, ResolvedFile>();
+  const add = (filePath: string, relativePath: string) => {
+    if (!files.has(filePath)) files.set(filePath, { filePath, relativePath });
+  };
 
   for (const input of inputs) {
     const absPath = resolve(input);
@@ -36,23 +47,16 @@ export async function resolveFiles(inputs: string[], ui?: UI): Promise<ResolvedF
     }
 
     if (info.isDirectory()) {
-      const found = await walkDir(absPath);
-      for (const f of found) {
-        files.push({ filePath: f, relativePath: relative(absPath, f) });
-      }
+      for (const f of await walkDir(absPath)) add(f, relative(absPath, f));
     } else if (info.isFile()) {
       if (isSupportedImage(absPath)) {
-        files.push({ filePath: absPath, relativePath: basename(absPath) });
+        add(absPath, basename(absPath));
       } else {
         warn(`tinify: unsupported format: ${input}`);
       }
     }
   }
 
-  if (files.length === 0) {
-    console.error("tinify: no valid image files found");
-    process.exit(1);
-  }
-
-  return files;
+  if (files.size === 0) throw new CliError("no valid image files found");
+  return [...files.values()];
 }

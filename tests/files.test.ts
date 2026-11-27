@@ -1,118 +1,80 @@
-import { describe, test, expect, beforeEach, afterEach, spyOn } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+
+import { CliError } from "../src/errors";
 import { resolveFiles } from "../src/files";
-import { mockExit, tempDir, cleanDir, touchFile } from "./helpers";
-import { join } from "path";
-import { mkdirSync } from "fs";
+import { cleanDir, tempDir, touchFile } from "./helpers";
 
 describe("resolveFiles", () => {
   let dir: string;
-  let exitSpy: ReturnType<typeof mockExit>;
-  let errorSpy: ReturnType<typeof spyOn>;
+  let warn: ReturnType<typeof mock<(message: string) => void>>;
 
   beforeEach(() => {
     dir = tempDir();
-    exitSpy = mockExit();
-    errorSpy = spyOn(console, "error").mockImplementation(() => {});
+    warn = mock(() => {});
   });
 
-  afterEach(() => {
-    cleanDir(dir);
-    exitSpy.mockRestore();
-    errorSpy.mockRestore();
-  });
+  afterEach(() => cleanDir(dir));
 
-  test("single .png file", async () => {
+  test("single file → absolute filePath, basename as relativePath", async () => {
     const f = touchFile(dir, "image.png");
-    const files = await resolveFiles([f]);
-    expect(files).toHaveLength(1);
-    expect(files[0]!.filePath).toBe(f);
-    expect(files[0]!.relativePath).toBe("image.png");
+    expect(await resolveFiles([f], warn)).toEqual([{ filePath: f, relativePath: "image.png" }]);
   });
 
-  test("supported extensions — .jpg, .jpeg, .webp, .avif", async () => {
-    const exts = [".jpg", ".jpeg", ".webp", ".avif"];
-    const paths = exts.map((ext) => touchFile(dir, `img${ext}`));
-    const files = await resolveFiles(paths);
-    expect(files).toHaveLength(4);
+  test("every supported extension, case-insensitively", async () => {
+    const names = ["a.png", "b.jpg", "c.jpeg", "d.webp", "e.avif", "f.jxl", "g.PNG", "h.JPG"];
+    const files = await resolveFiles(
+      names.map((n) => touchFile(dir, n)),
+      warn,
+    );
+    expect(files).toHaveLength(names.length);
   });
 
-  test("filePath is absolute", async () => {
-    const f = touchFile(dir, "abs.png");
-    const files = await resolveFiles([f]);
-    expect(files[0]!.filePath.startsWith("/")).toBe(true);
+  test("unsupported files are warned about and skipped", async () => {
+    const good = touchFile(dir, "ok.png");
+    const files = await resolveFiles([touchFile(dir, "anim.gif"), good], warn);
+    expect(files.map((f) => f.filePath)).toEqual([good]);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("unsupported format"));
   });
 
-  test("unsupported extensions — .gif, .bmp, no ext", async () => {
-    const gif = touchFile(dir, "anim.gif");
-    const bmp = touchFile(dir, "old.bmp");
-    const noext = touchFile(dir, "noext");
-
-    expect(() => resolveFiles([gif, bmp, noext])).toThrow("EXIT");
-    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining("unsupported format"));
+  test("missing files are warned about and skipped", async () => {
+    const good = touchFile(dir, "ok.png");
+    await resolveFiles([join(dir, "nope.png"), good], warn);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("not found"));
   });
 
-  test("not found — logs error, skips", async () => {
-    const missing = join(dir, "nope.png");
-    expect(() => resolveFiles([missing])).toThrow("EXIT");
-    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining("not found"));
+  test("no usable files → CliError", async () => {
+    await expect(resolveFiles([touchFile(dir, "nope.txt")], warn)).rejects.toThrow(
+      new CliError("no valid image files found"),
+    );
   });
 
-  test("case insensitive — .PNG, .JPG work", async () => {
-    const f1 = touchFile(dir, "upper.PNG");
-    const f2 = touchFile(dir, "upper.JPG");
-    const files = await resolveFiles([f1, f2]);
-    expect(files).toHaveLength(2);
-  });
-
-  test("directory — finds all images recursively", async () => {
+  test("directory → images found recursively, other files ignored without warnings", async () => {
     touchFile(dir, "a.png");
     touchFile(dir, "sub/b.jpg");
     touchFile(dir, "sub/deep/c.webp");
-    touchFile(dir, "readme.txt"); // should be ignored
+    touchFile(dir, "readme.txt");
+    mkdirSync(join(dir, "empty"));
 
-    const files = await resolveFiles([dir]);
-    expect(files).toHaveLength(3);
+    const files = await resolveFiles([dir], warn);
+    expect(files.map((f) => f.relativePath).toSorted()).toEqual(
+      ["a.png", join("sub", "b.jpg"), join("sub", "deep", "c.webp")].toSorted(),
+    );
+    expect(warn).not.toHaveBeenCalled();
   });
 
-  test("directory — relativePath preserves subdirectory structure", async () => {
-    touchFile(dir, "sub/image.png");
-    const files = await resolveFiles([dir]);
-    expect(files[0]!.relativePath).toBe(join("sub", "image.png"));
+  test("the same file named twice is listed once", async () => {
+    const f = touchFile(dir, "a.png");
+    expect(await resolveFiles([f, f, join(dir, ".", "a.png")], warn)).toHaveLength(1);
   });
 
-  test("directory — ignores non-image files silently", async () => {
-    touchFile(dir, "data.json");
-    touchFile(dir, "script.sh");
-    touchFile(dir, "real.png");
+  test("overlapping inputs list each file once, as first reached", async () => {
+    touchFile(dir, "top.png");
+    const inner = touchFile(dir, "sub/inner.png");
 
-    const files = await resolveFiles([dir]);
-    expect(files).toHaveLength(1);
-    // errorSpy should NOT have been called for .json/.sh in directory walk
-    expect(errorSpy).not.toHaveBeenCalled();
-  });
-
-  test("directory — handles empty subdirectories", async () => {
-    mkdirSync(join(dir, "empty"), { recursive: true });
-    touchFile(dir, "ok.png");
-
-    const files = await resolveFiles([dir]);
-    expect(files).toHaveLength(1);
-  });
-
-  test("mixed inputs — files + directories", async () => {
-    const single = touchFile(dir, "standalone.png");
-    const subdir = join(dir, "subdir");
-    mkdirSync(subdir, { recursive: true });
-    touchFile(dir, "subdir/inner.jpg");
-
-    const files = await resolveFiles([single, subdir]);
+    const files = await resolveFiles([dir, join(dir, "sub"), inner], warn);
     expect(files).toHaveLength(2);
-  });
-
-  test("no valid files — process.exit(1)", async () => {
-    const txt = touchFile(dir, "nope.txt");
-    expect(() => resolveFiles([txt])).toThrow("EXIT");
-    expect(errorSpy).toHaveBeenCalledWith("tinify: no valid image files found");
-    expect(exitSpy).toHaveBeenCalledWith(1);
+    expect(files.find((f) => f.filePath === inner)?.relativePath).toBe(join("sub", "inner.png"));
   });
 });

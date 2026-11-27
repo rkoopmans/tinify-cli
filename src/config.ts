@@ -1,36 +1,43 @@
-import { homedir } from "os";
-import { join } from "path";
-import { mkdir, readFile, writeFile } from "fs/promises";
+import { chmod, mkdir, readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
 
-function configDir() {
+import { CliError } from "./errors";
+import { writeFileAtomic } from "./write-file";
+
+const CONFIG_NAME = "config.json";
+
+export function configDir(): string {
   return join(homedir(), ".config", "tinify");
 }
 
-function configFile() {
-  return join(configDir(), "config.json");
+export function configFile(dir = configDir()): string {
+  return join(dir, CONFIG_NAME);
 }
 
-export async function getApiKey(): Promise<string> {
+export async function getApiKey(dir = configDir()): Promise<string> {
   const envKey = process.env.TINIFY_API_KEY;
   if (envKey) return envKey;
 
   try {
-    const raw = await readFile(configFile(), "utf-8");
+    const raw = await readFile(configFile(dir), "utf-8");
     const config = JSON.parse(raw);
     if (config.api_key) return config.api_key;
   } catch {}
 
-  console.error(
-    `tinify: no API key found. Set one of:\n` +
-      `  export TINIFY_API_KEY=<key>\n` +
-      `  tinify config --key=<key>\n\n` +
-      `Get a key: https://tinypng.com/developers`
+  throw new CliError(
+    "no API key found. Set one of:\n" +
+      "  export TINIFY_API_KEY=<key>\n" +
+      "  tinify config --key=<key>\n\n" +
+      "Get a key: https://tinypng.com/developers",
   );
-  process.exit(1);
 }
 
-export async function setApiKey(key: string): Promise<void> {
-  const dir = configDir();
-  await mkdir(dir, { recursive: true });
-  await writeFile(configFile(), JSON.stringify({ api_key: key }, null, 2) + "\n");
+/** The key is a secret: the directory and file are readable by the owner only. */
+export async function setApiKey(key: string, dir = configDir()): Promise<void> {
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  await chmod(dir, 0o700);
+  await writeFileAtomic(configFile(dir), `${JSON.stringify({ api_key: key }, null, 2)}\n`, {
+    mode: 0o600,
+  });
 }

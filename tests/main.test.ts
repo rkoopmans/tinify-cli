@@ -1,306 +1,203 @@
-import { describe, test, expect, beforeEach, afterEach, mock, spyOn } from "bun:test";
-import { mockExit, mockUI } from "./helpers";
-import { buildResizeOptions, run, type Deps } from "../src/index";
+import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+
+import type { CompressOptions } from "../src/compress";
+import { CliError } from "../src/errors";
+import { type Deps, run } from "../src/index";
+import { mockUI, silenceConsole } from "./helpers";
 
 function makeDeps(overrides: Partial<Deps> = {}): Deps {
   return {
-    getApiKey: mock(async () => "fake-key") as any,
-    setApiKey: mock(async () => {}) as any,
-    resolveFiles: mock(async () => [{ filePath: "/abs/a.png", relativePath: "a.png" }]) as any,
-    compressFiles: mock(async () => ({ results: [], failures: [] })) as any,
-    register: mock(async () => {}) as any,
-    createUI: mock(() => mockUI()) as any,
-    mkdirSync: mock(() => undefined) as any,
-    setTinifyKey: mock(() => {}) as any,
+    getApiKey: mock(async () => "fake-key"),
+    setApiKey: mock(async () => {}),
+    validateKey: mock(async () => {}),
+    resolveFiles: mock(async () => [{ filePath: "/abs/a.png", relativePath: "a.png" }]),
+    compressFiles: mock(async () => ({ results: [], failures: [] })),
+    register: mock(async () => {}),
+    createUI: mock(() => mockUI()),
+    setTinifyKey: mock(() => {}),
     registerEnabled: false,
-    isTTY: mock(() => false) as any,
+    isTTY: mock(() => false),
     ...overrides,
   };
 }
 
-function argv(...args: string[]): string[] {
-  return ["bun", "tinify", ...args];
+const argv = (...args: string[]) => ["bun", "tinify", ...args];
+
+/** The options run() handed to compressFiles. */
+function compressOptions(deps: Deps): CompressOptions {
+  return (deps.compressFiles as ReturnType<typeof mock>).mock.calls[0]![1] as CompressOptions;
 }
 
-describe("buildResizeOptions", () => {
-  test("800x600, no method → fit + both dims", () => {
-    expect(buildResizeOptions("800x600", undefined)).toEqual({ method: "fit", width: 800, height: 600 });
+let consoleSpy: ReturnType<typeof silenceConsole>;
+beforeEach(() => {
+  consoleSpy = silenceConsole();
+});
+afterEach(() => consoleSpy.restore());
+
+describe("global flags", () => {
+  test("--version prints the version and does nothing else", async () => {
+    const deps = makeDeps();
+    expect(await run(argv("a.png", "--version"), deps)).toBe(0);
+    expect(consoleSpy.log.mock.calls[0]![0]).toMatch(/^\d+\.\d+\.\d+/);
+    expect(deps.compressFiles).not.toHaveBeenCalled();
   });
 
-  test("800x, no method → scale + width only", () => {
-    expect(buildResizeOptions("800x", undefined)).toEqual({ method: "scale", width: 800 });
+  test("--help prints usage, including every resize method", async () => {
+    expect(await run(argv("--help"), makeDeps())).toBe(0);
+    const help = consoleSpy.log.mock.calls[0]![0] as string;
+    expect(help).toContain("Compress images");
+    expect(help).toContain("--help, -h");
+    for (const method of ["fit", "scale", "cover", "thumb"]) expect(help).toContain(method);
   });
 
-  test("x600, no method → scale + height only", () => {
-    expect(buildResizeOptions("x600", undefined)).toEqual({ method: "scale", height: 600 });
-  });
-
-  test("800x600 with explicit method overrides default", () => {
-    expect(buildResizeOptions("800x600", "cover")).toEqual({ method: "cover", width: 800, height: 600 });
-  });
-
-  test("800x with explicit method overrides default", () => {
-    expect(buildResizeOptions("800x", "thumb")).toEqual({ method: "thumb", width: 800 });
+  test("no files → usage CliError", async () => {
+    await expect(run(argv(), makeDeps())).rejects.toThrow(
+      new CliError("usage: tinify <files...> [options]. See tinify --help"),
+    );
   });
 });
 
-describe("run() — global flags", () => {
-  let exitSpy: ReturnType<typeof mockExit>;
-  let logSpy: ReturnType<typeof spyOn>;
-  let errSpy: ReturnType<typeof spyOn>;
-
-  beforeEach(() => {
-    exitSpy = mockExit();
-    logSpy = spyOn(console, "log").mockImplementation(() => {});
-    errSpy = spyOn(console, "error").mockImplementation(() => {});
-  });
-
-  afterEach(() => {
-    exitSpy.mockRestore();
-    logSpy.mockRestore();
-    errSpy.mockRestore();
-  });
-
-  test("--version → prints version, exits 0", async () => {
-    await expect(run(argv("--version"), makeDeps())).rejects.toThrow("EXIT");
-    expect(logSpy).toHaveBeenCalledTimes(1);
-    expect(logSpy.mock.calls[0][0]).toMatch(/^\d+\.\d+\.\d+/);
-    expect(exitSpy).toHaveBeenCalledWith(0);
-  });
-
-  test("--help → prints help, exits 0", async () => {
-    await expect(run(argv("--help"), makeDeps())).rejects.toThrow("EXIT");
-    expect(logSpy).toHaveBeenCalledTimes(1);
-    expect(logSpy.mock.calls[0][0]).toContain("Compress images");
-    expect(exitSpy).toHaveBeenCalledWith(0);
-  });
-
-  test("no positional, no subcommand → usage error, exits 1", async () => {
-    await expect(run(argv(), makeDeps())).rejects.toThrow("EXIT");
-    expect(errSpy).toHaveBeenCalledWith(expect.stringContaining("Usage:"));
-    expect(exitSpy).toHaveBeenCalledWith(1);
-  });
-});
-
-describe("run() — register subcommand", () => {
-  let exitSpy: ReturnType<typeof mockExit>;
-  let errSpy: ReturnType<typeof spyOn>;
-
-  beforeEach(() => {
-    exitSpy = mockExit();
-    errSpy = spyOn(console, "error").mockImplementation(() => {});
-    spyOn(console, "log").mockImplementation(() => {});
-  });
-
-  afterEach(() => {
-    exitSpy.mockRestore();
-    errSpy.mockRestore();
-  });
-
-  test("register with registerEnabled=false → error, exits 1", async () => {
+describe("register", () => {
+  test("disabled at build time → CliError, nothing sent", async () => {
     const deps = makeDeps({ registerEnabled: false });
-    await expect(run(argv("register"), deps)).rejects.toThrow("EXIT");
-    expect(errSpy).toHaveBeenCalledWith(expect.stringContaining("not yet available"));
-    expect(exitSpy).toHaveBeenCalledWith(1);
+    await expect(run(argv("register"), deps)).rejects.toThrow("not yet available");
     expect(deps.register).not.toHaveBeenCalled();
   });
 
-  test("register with registerEnabled=true → calls deps.register with email+name", async () => {
+  test("enabled → registers with --email and --name", async () => {
     const deps = makeDeps({ registerEnabled: true });
-    await run(argv("register", "--email=a@b.com", "--name=Alice"), deps);
+    expect(await run(argv("register", "--email=a@b.com", "--name=Alice"), deps)).toBe(0);
     expect(deps.register).toHaveBeenCalledWith({ email: "a@b.com", name: "Alice" });
   });
 });
 
-describe("run() — config subcommand", () => {
-  let exitSpy: ReturnType<typeof mockExit>;
-  let logSpy: ReturnType<typeof spyOn>;
-  let errSpy: ReturnType<typeof spyOn>;
-
-  beforeEach(() => {
-    exitSpy = mockExit();
-    logSpy = spyOn(console, "log").mockImplementation(() => {});
-    errSpy = spyOn(console, "error").mockImplementation(() => {});
-  });
-
-  afterEach(() => {
-    exitSpy.mockRestore();
-    logSpy.mockRestore();
-    errSpy.mockRestore();
-  });
-
-  test("config without --key → error, exits 1", async () => {
+describe("config", () => {
+  test("without --key → CliError that also explains ./config", async () => {
     const deps = makeDeps();
-    await expect(run(argv("config"), deps)).rejects.toThrow("EXIT");
-    expect(errSpy).toHaveBeenCalledWith(expect.stringContaining("config --key="));
+    await expect(run(argv("config"), deps)).rejects.toThrow("use ./config");
     expect(deps.setApiKey).not.toHaveBeenCalled();
   });
 
-  test("config --key=X → saves key, prints confirmation", async () => {
+  test("--key saves the key", async () => {
     const deps = makeDeps();
-    await run(argv("config", "--key=mykey"), deps);
+    expect(await run(argv("config", "--key=mykey"), deps)).toBe(0);
     expect(deps.setApiKey).toHaveBeenCalledWith("mykey");
-    expect(logSpy).toHaveBeenCalledWith("API key saved.");
+    expect(consoleSpy.log).toHaveBeenCalledWith("API key saved.");
   });
 });
 
-describe("run() — validation", () => {
-  let exitSpy: ReturnType<typeof mockExit>;
-  let errSpy: ReturnType<typeof spyOn>;
-
-  beforeEach(() => {
-    exitSpy = mockExit();
-    errSpy = spyOn(console, "error").mockImplementation(() => {});
-    spyOn(console, "log").mockImplementation(() => {});
-  });
-
-  afterEach(() => {
-    exitSpy.mockRestore();
-    errSpy.mockRestore();
-  });
-
-  test("invalid --convert format → error, exits 1", async () => {
-    await expect(run(argv("a.png", "--convert=tiff"), makeDeps())).rejects.toThrow("EXIT");
-    expect(errSpy).toHaveBeenCalledWith(expect.stringContaining("invalid format: tiff"));
-  });
-
-  test("invalid --method → error, exits 1", async () => {
-    await expect(run(argv("a.png", "--resize=800x", "--method=stretch"), makeDeps())).rejects.toThrow("EXIT");
-    expect(errSpy).toHaveBeenCalledWith(expect.stringContaining("invalid method: stretch"));
-  });
-
-  test("--method without --resize → error, exits 1", async () => {
-    await expect(run(argv("a.png", "--method=cover"), makeDeps())).rejects.toThrow("EXIT");
-    expect(errSpy).toHaveBeenCalledWith(expect.stringContaining("--method requires --resize"));
-  });
-});
-
-describe("run() — orchestration", () => {
-  beforeEach(() => {
-    spyOn(console, "log").mockImplementation(() => {});
-    spyOn(console, "error").mockImplementation(() => {});
-  });
-
-  test("non-dry-run path → fetches API key and sets it on tinify", async () => {
+describe("argument errors come before any key lookup or file access", () => {
+  test.each([
+    [["--convert=tiff"], "invalid format: tiff"],
+    [["--resize=800x", "--method=stretch"], "invalid method: stretch"],
+    [["--method=cover"], "--method requires --resize"],
+    [["--resize=abc"], "invalid resize format"],
+    [["--resize=800x", "--method=cover"], "needs both width and height"],
+    [["--resize=800x600", "--method=scale"], "takes one dimension"],
+    [["--output=s3://"], "invalid S3 output"],
+  ])("%p → %s", async (flags, message) => {
     const deps = makeDeps();
+    await expect(run(argv("a.png", ...flags), deps)).rejects.toThrow(message);
+    expect(deps.getApiKey).not.toHaveBeenCalled();
+    expect(deps.resolveFiles).not.toHaveBeenCalled();
+  });
+});
+
+describe("compressing", () => {
+  test("resolves files, then loads, sets and validates the key, then compresses", async () => {
+    const calls: string[] = [];
+    const track =
+      <T>(name: string, value: T) =>
+      async () => {
+        calls.push(name);
+        return value;
+      };
+    const deps = makeDeps({
+      resolveFiles: mock(
+        track("resolveFiles", [{ filePath: "/abs/a.png", relativePath: "a.png" }]),
+      ),
+      getApiKey: mock(track("getApiKey", "fake-key")),
+      validateKey: mock(track("validateKey", undefined)),
+      compressFiles: mock(track("compressFiles", { results: [], failures: [] })),
+    });
+
     await run(argv("a.png"), deps);
-    expect(deps.getApiKey).toHaveBeenCalledTimes(1);
+
+    expect(calls).toEqual(["resolveFiles", "getApiKey", "validateKey", "compressFiles"]);
     expect(deps.setTinifyKey).toHaveBeenCalledWith("fake-key");
   });
 
-  test("dry-run → skips API key fetch", async () => {
+  test("a rejected key stops the run before any upload", async () => {
+    const deps = makeDeps({
+      validateKey: mock(async () => {
+        throw new CliError("API key rejected by Tinify: Credentials are invalid");
+      }),
+    });
+    await expect(run(argv("a.png"), deps)).rejects.toThrow("API key rejected");
+    expect(deps.compressFiles).not.toHaveBeenCalled();
+  });
+
+  test("--dry-run needs no key and makes no API call", async () => {
     const deps = makeDeps();
     await run(argv("a.png", "--dry-run"), deps);
     expect(deps.getApiKey).not.toHaveBeenCalled();
-    expect(deps.setTinifyKey).not.toHaveBeenCalled();
-    const callOpts = (deps.compressFiles as any).mock.calls[0][1];
-    expect(callOpts.dryRun).toBe(true);
+    expect(deps.validateKey).not.toHaveBeenCalled();
+    expect(compressOptions(deps).dryRun).toBe(true);
   });
 
-  test("--output=local-dir → calls mkdirSync recursively", async () => {
+  test.each([
+    [[], { kind: "in-place" }],
+    [["--output=out/sub"], { kind: "dir", dir: "out/sub" }],
+    [["--output=s3://bucket/path/"], { kind: "s3", bucket: "bucket", key: "path/" }],
+  ])("%p → output target %o", async (flags, expected) => {
     const deps = makeDeps();
-    await run(argv("a.png", "--output=out/sub"), deps);
-    expect(deps.mkdirSync).toHaveBeenCalledWith("out/sub", { recursive: true });
-    const callOpts = (deps.compressFiles as any).mock.calls[0][1];
-    expect(callOpts.output).toBe("out/sub");
+    await run(argv("a.png", ...flags), deps);
+    expect(compressOptions(deps).output).toEqual(expected as never);
   });
 
-  test("--output=s3://... → does NOT call mkdirSync", async () => {
+  test("--convert and --resize are passed through", async () => {
     const deps = makeDeps();
-    await run(argv("a.png", "--output=s3://bucket/path/"), deps);
-    expect(deps.mkdirSync).not.toHaveBeenCalled();
-    const callOpts = (deps.compressFiles as any).mock.calls[0][1];
-    expect(callOpts.output).toBe("s3://bucket/path/");
+    await run(argv("a.png", "--convert=webp", "--resize=800x600", "--method=cover"), deps);
+    expect(compressOptions(deps)).toMatchObject({
+      convert: "webp",
+      resize: { method: "cover", width: 800, height: 600 },
+    });
   });
 
-  test("--resize=800x600 (no method) → resize.method = 'fit'", async () => {
-    const deps = makeDeps();
-    await run(argv("a.png", "--resize=800x600"), deps);
-    const callOpts = (deps.compressFiles as any).mock.calls[0][1];
-    expect(callOpts.resize).toEqual({ method: "fit", width: 800, height: 600 });
-  });
-
-  test("--resize=800x (no method) → resize.method = 'scale'", async () => {
-    const deps = makeDeps();
-    await run(argv("a.png", "--resize=800x"), deps);
-    const callOpts = (deps.compressFiles as any).mock.calls[0][1];
-    expect(callOpts.resize).toEqual({ method: "scale", width: 800 });
-  });
-
-  test("--resize + --method passes user-specified method through", async () => {
-    const deps = makeDeps();
-    await run(argv("a.png", "--resize=800x600", "--method=cover"), deps);
-    const callOpts = (deps.compressFiles as any).mock.calls[0][1];
-    expect(callOpts.resize).toEqual({ method: "cover", width: 800, height: 600 });
-  });
-
-  test("--convert passes through to options", async () => {
-    const deps = makeDeps();
-    await run(argv("a.png", "--convert=webp"), deps);
-    const callOpts = (deps.compressFiles as any).mock.calls[0][1];
-    expect(callOpts.convert).toBe("webp");
-  });
-
-  test("--json → createUI invoked with mode='json'", async () => {
-    const deps = makeDeps({ isTTY: (() => true) as any });
-    await run(argv("a.png", "--json"), deps);
-    expect(deps.createUI).toHaveBeenCalledWith("json", expect.any(Object));
-  });
-
-  test("TTY without --json → createUI invoked with mode='tui'", async () => {
-    const deps = makeDeps({ isTTY: (() => true) as any });
-    await run(argv("a.png"), deps);
-    expect(deps.createUI).toHaveBeenCalledWith("tui", expect.objectContaining({ progress: true }));
-  });
-
-  test("non-TTY without --json → createUI invoked with mode='json'", async () => {
-    const deps = makeDeps({ isTTY: (() => false) as any });
-    await run(argv("a.png"), deps);
-    expect(deps.createUI).toHaveBeenCalledWith("json", expect.any(Object));
-  });
-
-  test("--no-progress propagates to UI options", async () => {
-    const deps = makeDeps({ isTTY: (() => true) as any });
-    await run(argv("a.png", "--no-progress"), deps);
-    expect(deps.createUI).toHaveBeenCalledWith("tui", expect.objectContaining({ progress: false }));
-  });
-
-  test("--verbose propagates to UI options", async () => {
-    const deps = makeDeps();
-    await run(argv("a.png", "--verbose"), deps);
-    expect(deps.createUI).toHaveBeenCalledWith("json", expect.objectContaining({ verbose: true }));
-  });
-
-  test("dispatches resolved files to compressFiles", async () => {
-    const files = [
-      { filePath: "/abs/a.png", relativePath: "a.png" },
-      { filePath: "/abs/b.png", relativePath: "b.png" },
-    ];
-    const deps = makeDeps({ resolveFiles: (async () => files) as any });
-    await run(argv("a.png", "b.png"), deps);
-    const [arg0] = (deps.compressFiles as any).mock.calls[0];
-    expect(arg0).toEqual(files);
-  });
-
-  test("run with ≥1 file failure → process.exitCode = 1", async () => {
-    const prev = process.exitCode;
-    process.exitCode = 0;
+  test("warnings about inputs go through the UI", async () => {
+    const ui = mockUI();
     const deps = makeDeps({
-      compressFiles: (async () => ({
+      createUI: mock(() => ui),
+      resolveFiles: mock(async (_inputs: string[], warn: (m: string) => void) => {
+        warn("tinify: not found: x.png");
+        return [{ filePath: "/abs/a.png", relativePath: "a.png" }];
+      }),
+    });
+    await run(argv("a.png", "x.png"), deps);
+    expect(deps.resolveFiles).toHaveBeenCalledWith(["a.png", "x.png"], expect.any(Function));
+    expect(ui.error).toHaveBeenCalledWith("tinify: not found: x.png");
+  });
+
+  test.each([
+    ["--json on a TTY", ["--json"], true, "json", {}],
+    ["a TTY", [], true, "tui", { progress: true }],
+    ["no TTY", [], false, "json", {}],
+    ["--no-progress", ["--no-progress"], true, "tui", { progress: false }],
+    ["--verbose", ["--verbose"], false, "json", { verbose: true }],
+  ])("UI for %s", async (_, flags, tty, mode, uiOptions) => {
+    const deps = makeDeps({ isTTY: mock(() => tty) });
+    await run(argv("a.png", ...flags), deps);
+    expect(deps.createUI).toHaveBeenCalledWith(mode, expect.objectContaining(uiOptions));
+  });
+
+  test("exit code 1 when any file failed, 0 otherwise", async () => {
+    const failing = makeDeps({
+      compressFiles: mock(async () => ({
         results: [],
         failures: [{ path: "a.png", message: "boom" }],
-      })) as any,
+      })),
     });
-    await run(argv("a.png"), deps);
-    expect(process.exitCode).toBe(1);
-    process.exitCode = prev;
-  });
-
-  test("clean run → does not force exitCode to 1", async () => {
-    const prev = process.exitCode;
-    process.exitCode = 0;
-    await run(argv("a.png"), makeDeps());
-    expect(process.exitCode).not.toBe(1);
-    process.exitCode = prev;
+    expect(await run(argv("a.png"), failing)).toBe(1);
+    expect(await run(argv("a.png"), makeDeps())).toBe(0);
   });
 });

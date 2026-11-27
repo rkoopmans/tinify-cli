@@ -1,15 +1,18 @@
 #!/usr/bin/env bun
 
 import tinify from "tinify";
-import { getApiKey, setApiKey } from "./config";
-import { resolveFiles } from "./files";
-import { compressFiles, type CompressOptions, type ResizeOptions } from "./compress";
-import { CONVERT_FORMATS, CONVERT_HELP, isConvertFormat } from "./formats";
-import { createUI, isTTY } from "./ui";
-import { register } from "./register";
-import { REGISTER_ENABLED } from "./build-flags";
-import { mkdirSync } from "fs";
+
 import pkg from "../package.json";
+import { REGISTER_ENABLED } from "./build-flags";
+import { type CompressOptions, compressFiles } from "./compress";
+import { getApiKey, setApiKey } from "./config";
+import { CliError } from "./errors";
+import { resolveFiles } from "./files";
+import { CONVERT_FORMATS, CONVERT_HELP, isConvertFormat } from "./formats";
+import { parseOutputTarget } from "./output";
+import { register } from "./register";
+import { buildResizeOptions, RESIZE_HELP } from "./resize";
+import { createUI, isTTY } from "./ui";
 
 const HELP = `tinify — Compress images using the Tinify API
 
@@ -22,132 +25,189 @@ Formats:
 ${CONVERT_HELP}
 
 Resize:
-  --resize=WxH        Resize to fit within dimensions
-  --resize=Wx          Scale to width
-  --resize=xH          Scale to height
-  --method=<method>   Resize method: fit (default), cover, scale, thumb
+  --resize=WxH        Resize within width and height
+  --resize=Wx         Scale to width
+  --resize=xH         Scale to height
+  --method=<method>   How to resize (needs --resize):
+${RESIZE_HELP}
 
 Options:
   --convert=<fmt>   Convert to format (see above)
-  --output=<path>   Output directory or s3://bucket/path
-  --dry-run         Show what would be done without calling the API
+  --output=<path>   Output directory or s3://bucket/path/
+  --dry-run         Show what would be done, without an API key or API calls
   --json            Force JSON output (default in non-TTY)
   --no-progress     Disable progress bar
   --verbose, -v     Show detailed output
   --version, -V     Show version
-  --help            Show this help
+  --help, -h        Show this help
+  --                Treat everything after this as a file
 
 S3 Upload:
   tinify <files> --output=s3://bucket/path/
   Requires AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY env vars.
   Optional: AWS_REGION (defaults to us-east-1)
-${REGISTER_ENABLED ? `
+${
+  REGISTER_ENABLED
+    ? `
 Register:
   tinify register                                Register interactively
   tinify register --email=<email> --name=<name>  Register non-interactively
-` : ""}
+`
+    : ""
+}
 Config:
   export TINIFY_API_KEY=<key>
   tinify config --key=<key>
   Get a key: https://tinypng.com/developers
 `;
 
-const VALID_METHODS = new Set(["fit", "cover", "scale", "thumb"]);
+type Command = "compress" | "config" | "register";
 
-export function parseResize(value: string): { width?: number; height?: number } {
-  const match = value.match(/^(\d*)x(\d*)$/);
-  if (!match || (!match[1] && !match[2])) {
-    console.error(`tinify: invalid resize format: ${value}. Use WxH, Wx, or xH.`);
-    process.exit(1);
-  }
-  const result: { width?: number; height?: number } = {};
-  if (match[1]) result.width = parseInt(match[1], 10);
-  if (match[2]) result.height = parseInt(match[2], 10);
-  return result;
+export interface ParsedArgs {
+  command: Command;
+  positional: string[];
+  convert?: string;
+  output?: string;
+  resize?: string;
+  method?: string;
+  configKey?: string;
+  email?: string;
+  name?: string;
+  json: boolean;
+  noProgress: boolean;
+  dryRun: boolean;
+  verbose: boolean;
+  help: boolean;
+  version: boolean;
 }
 
-export function buildResizeOptions(
-  resizeArg: string,
-  methodArg: string | undefined
-): ResizeOptions {
-  const dims = parseResize(resizeArg);
-  const method: ResizeOptions["method"] = methodArg
-    ? (methodArg as ResizeOptions["method"])
-    : dims.width && dims.height
-      ? "fit"
-      : "scale";
-  return { method, ...dims };
+type ValueField = "convert" | "output" | "resize" | "method" | "configKey" | "email" | "name";
+
+const VALUE_FLAGS: ReadonlyArray<readonly [prefix: string, field: ValueField]> = [
+  ["--convert=", "convert"],
+  ["--output=", "output"],
+  ["--resize=", "resize"],
+  ["--method=", "method"],
+  ["--key=", "configKey"],
+  ["--email=", "email"],
+  ["--name=", "name"],
+];
+
+const BOOLEAN_FLAGS: Record<
+  string,
+  "json" | "noProgress" | "dryRun" | "verbose" | "help" | "version"
+> = {
+  "--json": "json",
+  "--no-progress": "noProgress",
+  "--dry-run": "dryRun",
+  "--verbose": "verbose",
+  "-v": "verbose",
+  "--help": "help",
+  "-h": "help",
+  "--version": "version",
+  "-V": "version",
+};
+
+function isCommand(word: string): word is Exclude<Command, "compress"> {
+  return word === "config" || word === "register";
 }
 
-export function parseArgs(argv: string[]) {
-  const args = argv.slice(2);
-  const positional: string[] = [];
-  let convert: string | undefined;
-  let output: string | undefined;
-  let help = false;
-  let version = false;
-  let json = false;
-  let noProgress = false;
-  let dryRun = false;
-  let verbose = false;
-  let configKey: string | undefined;
-  let isConfig = false;
-  let isRegister = false;
-  let email: string | undefined;
-  let name: string | undefined;
-  let resize: string | undefined;
-  let method: string | undefined;
+export function parseArgs(argv: string[]): ParsedArgs {
+  const parsed: ParsedArgs = {
+    command: "compress",
+    positional: [],
+    json: false,
+    noProgress: false,
+    dryRun: false,
+    verbose: false,
+    help: false,
+    version: false,
+  };
+  let endOfOptions = false;
 
-  for (const arg of args) {
-    if (arg === "--help" || arg === "-h") {
-      help = true;
-    } else if (arg === "--version" || arg === "-V") {
-      version = true;
-    } else if (arg.startsWith("--convert=")) {
-      convert = arg.slice("--convert=".length);
-    } else if (arg.startsWith("--output=")) {
-      output = arg.slice("--output=".length);
-    } else if (arg === "--json") {
-      json = true;
-    } else if (arg === "--no-progress") {
-      noProgress = true;
-    } else if (arg === "--dry-run") {
-      dryRun = true;
-    } else if (arg === "--verbose" || arg === "-v") {
-      verbose = true;
-    } else if (arg.startsWith("--resize=")) {
-      resize = arg.slice("--resize=".length);
-    } else if (arg.startsWith("--method=")) {
-      method = arg.slice("--method=".length);
-    } else if (arg === "config") {
-      isConfig = true;
-    } else if (arg.startsWith("--key=")) {
-      configKey = arg.slice("--key=".length);
-    } else if (arg === "register") {
-      isRegister = true;
-    } else if (arg.startsWith("--email=")) {
-      email = arg.slice("--email=".length);
-    } else if (arg.startsWith("--name=")) {
-      name = arg.slice("--name=".length);
-    } else if (!arg.startsWith("-")) {
-      positional.push(arg);
-    } else {
-      console.error(`tinify: unknown option: ${arg}`);
-      process.exit(1);
+  for (const arg of argv.slice(2)) {
+    if (endOfOptions || !arg.startsWith("-")) {
+      // A subcommand is only recognised as the first word, so it can't swallow
+      // a file argument that happens to be called "config" or "register".
+      if (
+        !endOfOptions &&
+        parsed.positional.length === 0 &&
+        parsed.command === "compress" &&
+        isCommand(arg)
+      ) {
+        parsed.command = arg;
+      } else {
+        parsed.positional.push(arg);
+      }
+      continue;
     }
+    if (arg === "--") {
+      endOfOptions = true;
+      continue;
+    }
+    const flag = BOOLEAN_FLAGS[arg];
+    if (flag) {
+      parsed[flag] = true;
+      continue;
+    }
+    const match = VALUE_FLAGS.find(([prefix]) => arg.startsWith(prefix));
+    if (!match) throw new CliError(`unknown option: ${arg}`);
+    const [prefix, field] = match;
+    parsed[field] = arg.slice(prefix.length);
   }
 
-  return { positional, convert, output, json, noProgress, dryRun, verbose, help, version, isConfig, configKey, isRegister, email, name, resize, method };
+  if (parsed.configKey !== undefined && parsed.command !== "config") {
+    throw new CliError("--key only works with `tinify config`");
+  }
+  if ((parsed.email !== undefined || parsed.name !== undefined) && parsed.command !== "register") {
+    throw new CliError("--email and --name only work with `tinify register`");
+  }
+  if (parsed.command !== "compress" && parsed.positional.length > 0) {
+    throw new CliError(
+      `\`tinify ${parsed.command}\` takes no file arguments. ` +
+        `To compress a directory named "${parsed.command}", use ./${parsed.command}`,
+    );
+  }
+  return parsed;
+}
+
+/** Turns the compress flags into options, rejecting bad values before any file or network access. */
+export function buildCompressOptions(args: ParsedArgs): Omit<CompressOptions, "ui"> {
+  const { convert, resize, method, dryRun } = args;
+  if (convert !== undefined && !isConvertFormat(convert)) {
+    throw new CliError(`invalid format: ${convert}. Must be one of: ${CONVERT_FORMATS.join(", ")}`);
+  }
+  if (method !== undefined && resize === undefined) {
+    throw new CliError("--method requires --resize");
+  }
+  return {
+    output: parseOutputTarget(args.output),
+    ...(convert !== undefined && { convert }),
+    ...(resize !== undefined && { resize: buildResizeOptions(resize, method) }),
+    ...(dryRun && { dryRun }),
+  };
+}
+
+/** Checks the key with Tinify before any upload. The request does not count as a compression. */
+async function validateKey(): Promise<void> {
+  try {
+    await tinify.validate();
+  } catch (err) {
+    if (err instanceof tinify.AccountError) {
+      throw new CliError(`API key rejected by Tinify: ${err.message}`);
+    }
+    throw new CliError(`could not validate the API key: ${(err as Error).message}`);
+  }
 }
 
 export interface Deps {
   getApiKey: typeof getApiKey;
   setApiKey: typeof setApiKey;
+  validateKey: () => Promise<void>;
   resolveFiles: typeof resolveFiles;
   compressFiles: typeof compressFiles;
   register: typeof register;
   createUI: typeof createUI;
-  mkdirSync: typeof mkdirSync;
   setTinifyKey: (key: string) => void;
   registerEnabled: boolean;
   isTTY: () => boolean;
@@ -156,99 +216,80 @@ export interface Deps {
 const defaultDeps: Deps = {
   getApiKey,
   setApiKey,
+  validateKey,
   resolveFiles,
   compressFiles,
   register,
   createUI,
-  mkdirSync,
-  setTinifyKey: (key) => { tinify.key = key; },
+  setTinifyKey: (key) => {
+    tinify.key = key;
+  },
   registerEnabled: REGISTER_ENABLED,
   isTTY,
 };
 
-export async function run(argv: string[], deps: Deps = defaultDeps): Promise<void> {
-  const { positional, convert, output, json, noProgress, dryRun, verbose, help, version, isConfig, configKey, isRegister, email, name, resize, method } = parseArgs(argv);
+/** Runs the CLI and returns its exit code. User errors are thrown as CliError. */
+export async function run(argv: string[], deps: Deps = defaultDeps): Promise<number> {
+  const args = parseArgs(argv);
 
-  if (version) {
+  if (args.version) {
     console.log(pkg.version);
-    process.exit(0);
+    return 0;
   }
 
-  if (help) {
+  if (args.help) {
     console.log(HELP);
-    process.exit(0);
+    return 0;
   }
 
-  if (isRegister) {
+  if (args.command === "register") {
     if (!deps.registerEnabled) {
-      console.error("tinify: registration not yet available. Get a key at: https://tinypng.com/developers");
-      process.exit(1);
+      throw new CliError(
+        "registration not yet available. Get a key at: https://tinypng.com/developers",
+      );
     }
-    await deps.register({ email, name });
-    return;
+    await deps.register({ email: args.email, name: args.name });
+    return 0;
   }
 
-  if (positional.length === 0 && !isConfig) {
-    console.error("Usage: tinify <files...> [options]");
-    process.exit(1);
-  }
-
-  if (isConfig) {
-    if (!configKey) {
-      console.error("tinify: usage: tinify config --key=<api_key>");
-      process.exit(1);
+  if (args.command === "config") {
+    if (!args.configKey) {
+      throw new CliError(
+        'usage: tinify config --key=<api_key>\nTo compress a directory named "config", use ./config',
+      );
     }
-    await deps.setApiKey(configKey);
+    await deps.setApiKey(args.configKey);
     console.log("API key saved.");
-    return;
+    return 0;
   }
 
-  if (convert && !isConvertFormat(convert)) {
-    console.error(`tinify: invalid format: ${convert}. Must be one of: ${CONVERT_FORMATS.join(", ")}`);
-    process.exit(1);
+  if (args.positional.length === 0) {
+    throw new CliError("usage: tinify <files...> [options]. See tinify --help");
   }
 
-  if (method && !VALID_METHODS.has(method)) {
-    console.error(`tinify: invalid method: ${method}. Must be one of: ${[...VALID_METHODS].join(", ")}`);
-    process.exit(1);
+  const options = buildCompressOptions(args);
+  const mode = args.json || !deps.isTTY() ? "json" : "tui";
+  const ui = deps.createUI(mode, { progress: !args.noProgress, verbose: args.verbose });
+  const files = await deps.resolveFiles(args.positional, (message) => ui.error(message));
+
+  if (!args.dryRun) {
+    deps.setTinifyKey(await deps.getApiKey());
+    await deps.validateKey();
   }
 
-  if (method && !resize) {
-    console.error("tinify: --method requires --resize");
-    process.exit(1);
-  }
-
-  if (!dryRun) {
-    const apiKey = await deps.getApiKey();
-    deps.setTinifyKey(apiKey);
-  }
-
-  const files = await deps.resolveFiles(positional);
-
-  const mode = json ? "json" : deps.isTTY() ? "tui" : "json";
-  const ui = deps.createUI(mode, { progress: !noProgress, verbose });
-
-  const options: CompressOptions = { ui };
-  if (dryRun) options.dryRun = true;
-  if (convert) options.convert = convert as CompressOptions["convert"];
-  if (resize) options.resize = buildResizeOptions(resize, method);
-
-  if (output && !output.startsWith("s3://")) {
-    deps.mkdirSync(output, { recursive: true });
-  }
-  if (output) options.output = output;
-
-  const { failures } = await deps.compressFiles(files, options);
-  if (failures.length > 0) process.exitCode = 1;
-}
-
-async function main() {
-  await run(process.argv);
+  const { failures } = await deps.compressFiles(files, { ...options, ui });
+  return failures.length > 0 ? 1 : 0;
 }
 
 if (import.meta.main) {
-  main().catch((err) => {
-    console.error(`tinify: ${err.message || err}`);
-    process.exit(1);
-  });
+  run(process.argv).then(
+    (code) => {
+      process.exitCode = code;
+    },
+    (err: unknown) => {
+      const message = err instanceof Error ? err.message : String(err);
+      if (message) console.error(`tinify: ${message}`);
+      process.exit(err instanceof CliError ? err.exitCode : 1);
+    },
+  );
 }

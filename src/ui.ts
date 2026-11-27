@@ -1,12 +1,18 @@
+import { basename, dirname, join } from "node:path";
+
 import * as clack from "@clack/prompts";
-import { basename, dirname } from "path";
-import { formatBytes, type CompressResult, type CompressOptions } from "./compress";
+
+import { formatBytes } from "./bytes";
+import type { CompressOptions, CompressResult, CompressSummary } from "./compress";
+
+type SummaryOptions = Pick<CompressOptions, "dryRun" | "output" | "convert" | "resize">;
+type LineOptions = Pick<CompressOptions, "dryRun" | "output">;
 
 export interface UI {
   start(fileCount: number): void;
   onFileComplete(result: CompressResult): void;
   onFileError(filePath: string, error: Error): void;
-  finish(results: CompressResult[], options: CompressOptions): void;
+  finish(summary: CompressSummary, options: SummaryOptions): void;
   error(message: string): void;
   verbose(message: string): void;
 }
@@ -15,35 +21,43 @@ export function isTTY(): boolean {
   return !!process.stdout.isTTY;
 }
 
-function savings(r: CompressResult): number {
-  if (!r.input.size || r.output.size === null) return 0;
-  return ((r.input.size - r.output.size) / r.input.size) * 100;
+function savings(inputSize: number, outputSize: number): number {
+  if (!inputSize) return 0;
+  return ((inputSize - outputSize) / inputSize) * 100;
 }
 
-type LineOptions = Pick<CompressOptions, "dryRun" | "output" | "convert">;
-type SummaryOptions = Pick<CompressOptions, "dryRun" | "output" | "convert" | "resize">;
+/** The output's name, relative to the input's folder, when converting renamed it. */
+function renamedTo(r: CompressResult): string | undefined {
+  if (r.outputPath === null || basename(r.outputPath) === basename(r.path)) return undefined;
+  const dir = dirname(r.relativePath);
+  return dir === "." ? basename(r.outputPath) : join(dir, basename(r.outputPath));
+}
 
 export function formatResultLine(r: CompressResult, options: LineOptions): string {
   const name = r.relativePath;
+  if (options.output.kind === "s3") {
+    const line = `${name} → ${r.outputPath}`;
+    return options.dryRun ? `${line}  ${formatBytes(r.input.size)}` : line;
+  }
   if (options.dryRun) {
-    return `${name}  ${formatBytes(r.input.size)}`;
+    const dest = r.outputPath === null ? " → (format chosen by Tinify)" : arrow(renamedTo(r));
+    return `${name}${dest}  ${formatBytes(r.input.size)}`;
   }
-  if (options.output?.startsWith("s3://")) {
-    return `${name} → ${r.outputPath}`;
-  }
-  if (options.convert && r.outputPath !== r.path) {
-    const outName = dirname(r.relativePath) === "."
-      ? basename(r.outputPath)
-      : dirname(r.relativePath) + "/" + basename(r.outputPath);
-    return `${name} → ${outName}  ${formatBytes(r.input.size)} → ${formatBytes(r.output.size!)}  (${Math.round(savings(r))}%)`;
-  }
-  return `${name}  ${formatBytes(r.input.size)} → ${formatBytes(r.output.size!)}  (${Math.round(savings(r))}%)`;
+  const sizes =
+    r.output.size === null
+      ? formatBytes(r.input.size)
+      : `${formatBytes(r.input.size)} → ${formatBytes(r.output.size)}  (${Math.round(savings(r.input.size, r.output.size))}%)`;
+  return `${name}${arrow(renamedTo(r))}  ${sizes}`;
+}
+
+function arrow(to: string | undefined): string {
+  return to === undefined ? "" : ` → ${to}`;
 }
 
 export function summaryMessage(count: number, options: SummaryOptions, savedBytes: number): string {
   const img = count === 1 ? "image" : "images";
   if (options.dryRun) return `[DRY RUN] ${count} ${img} would be processed`;
-  if (options.output?.startsWith("s3://")) return `${count} ${img} uploaded`;
+  if (options.output.kind === "s3") return `${count} ${img} uploaded`;
   if (options.resize && options.convert) return `${count} ${img} resized and converted`;
   if (options.resize) return `${count} ${img} resized`;
   if (options.convert) return `${count} ${img} converted`;
@@ -52,22 +66,21 @@ export function summaryMessage(count: number, options: SummaryOptions, savedByte
 
 function createJsonUI(isVerbose: boolean): UI {
   const log: string[] = [];
-  const failures: { path: string; message: string }[] = [];
   return {
     start() {},
     onFileComplete() {},
-    onFileError(filePath, error) {
-      failures.push({ path: filePath, message: error.message });
-    },
-    finish(results, options) {
+    onFileError() {},
+    finish({ results, failures }, options) {
       // One shape always: scripts pipe to `.results[]` without caring whether a
       // file failed, --verbose was passed, or this was a dry run.
-      console.log(JSON.stringify({
-        ...(options.dryRun ? { dryRun: true } : {}),
-        results,
-        ...(isVerbose && log.length > 0 ? { log } : {}),
-        ...(failures.length > 0 ? { failures } : {}),
-      }));
+      console.log(
+        JSON.stringify({
+          ...(options.dryRun ? { dryRun: true } : {}),
+          results,
+          ...(isVerbose && log.length > 0 ? { log } : {}),
+          ...(failures.length > 0 ? { failures } : {}),
+        }),
+      );
     },
     error(message) {
       console.error(message);
@@ -89,33 +102,33 @@ function createTuiUI(showProgress: boolean, isVerbose: boolean): UI {
       }
     },
     onFileComplete(result) {
-      if (bar) {
-        bar.advance(1, result.relativePath);
-      }
+      bar?.advance(1, result.relativePath);
     },
     onFileError(filePath, err) {
+      bar?.advance(1, filePath);
       clack.log.error(`tinify: ${filePath}: ${err.message}`);
     },
-    finish(results, options) {
+    finish({ results, failures }, options) {
       if (bar) {
         bar.stop();
         bar = null;
       }
 
-      let totalInput = 0;
-      let totalOutput = 0;
+      let saved = 0;
       for (const r of results) {
-        totalInput += r.input.size;
-        if (r.output.size !== null) totalOutput += r.output.size;
+        if (r.output.size !== null) saved += r.input.size - r.output.size;
       }
 
       if (results.length > 0) {
         clack.log.info(results.map((r) => formatResultLine(r, options)).join("\n"));
       }
 
-      const msg = summaryMessage(results.length, options, totalInput - totalOutput);
+      const msg = summaryMessage(results.length, options, saved);
       if (options.dryRun) clack.log.step(msg);
       else clack.log.success(msg);
+      if (failures.length > 0) {
+        clack.log.warn(`${failures.length} file${failures.length === 1 ? "" : "s"} failed`);
+      }
     },
     error(message) {
       clack.log.error(message);
@@ -126,7 +139,10 @@ function createTuiUI(showProgress: boolean, isVerbose: boolean): UI {
   };
 }
 
-export function createUI(mode: "json" | "tui", options: { progress: boolean; verbose?: boolean }): UI {
+export function createUI(
+  mode: "json" | "tui",
+  options: { progress: boolean; verbose?: boolean },
+): UI {
   if (mode === "json") return createJsonUI(!!options.verbose);
   return createTuiUI(options.progress, !!options.verbose);
 }

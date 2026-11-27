@@ -1,108 +1,82 @@
-import { describe, test, expect, beforeEach, afterEach, spyOn, mock } from "bun:test";
-import { mockExit, tempDir, cleanDir } from "./helpers";
-import { join } from "path";
-import { mkdirSync, writeFileSync, readFileSync } from "fs";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
-let fakeHome = "/tmp/tinycli-config-init";
+import { configFile, getApiKey, setApiKey } from "../src/config";
+import { CliError } from "../src/errors";
+import { cleanDir, setEnv, tempDir } from "./helpers";
 
-mock.module("os", () => ({
-  homedir: () => fakeHome,
-}));
+let dir: string;
+let restoreEnv: () => void;
 
-import { getApiKey, setApiKey } from "../src/config";
+beforeEach(() => {
+  dir = join(tempDir(), "tinify");
+  restoreEnv = setEnv({ TINIFY_API_KEY: undefined });
+});
+
+afterEach(() => {
+  restoreEnv();
+  cleanDir(join(dir, ".."));
+});
+
+function writeConfig(content: unknown) {
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(configFile(dir), JSON.stringify(content));
+}
 
 describe("getApiKey", () => {
-  let exitSpy: ReturnType<typeof mockExit>;
-  let errorSpy: ReturnType<typeof spyOn>;
-  let origEnvKey: string | undefined;
-
-  beforeEach(() => {
-    fakeHome = tempDir();
-    exitSpy = mockExit();
-    errorSpy = spyOn(console, "error").mockImplementation(() => {});
-    origEnvKey = process.env.TINIFY_API_KEY;
-    delete process.env.TINIFY_API_KEY;
-  });
-
-  afterEach(() => {
-    cleanDir(fakeHome);
-    exitSpy.mockRestore();
-    errorSpy.mockRestore();
-    if (origEnvKey !== undefined) {
-      process.env.TINIFY_API_KEY = origEnvKey;
-    } else {
-      delete process.env.TINIFY_API_KEY;
-    }
-  });
-
-  test("returns TINIFY_API_KEY env var when set", async () => {
+  test("returns TINIFY_API_KEY when set", async () => {
     process.env.TINIFY_API_KEY = "env-key-123";
-    const key = await getApiKey();
-    expect(key).toBe("env-key-123");
+    expect(await getApiKey(dir)).toBe("env-key-123");
   });
 
-  test("returns api_key from config file when no env var", async () => {
-    const configDir = join(fakeHome, ".config", "tinify");
-    mkdirSync(configDir, { recursive: true });
-    writeFileSync(join(configDir, "config.json"), JSON.stringify({ api_key: "file-key-456" }));
-
-    const key = await getApiKey();
-    expect(key).toBe("file-key-456");
+  test("returns api_key from the config file", async () => {
+    writeConfig({ api_key: "file-key-456" });
+    expect(await getApiKey(dir)).toBe("file-key-456");
   });
 
-  test("prefers env var over config file", async () => {
+  test("prefers the env var over the config file", async () => {
     process.env.TINIFY_API_KEY = "env-key";
-    const configDir = join(fakeHome, ".config", "tinify");
-    mkdirSync(configDir, { recursive: true });
-    writeFileSync(join(configDir, "config.json"), JSON.stringify({ api_key: "file-key" }));
-
-    const key = await getApiKey();
-    expect(key).toBe("env-key");
+    writeConfig({ api_key: "file-key" });
+    expect(await getApiKey(dir)).toBe("env-key");
   });
 
-  test("exits when neither exists", async () => {
-    await expect(getApiKey()).rejects.toThrow("EXIT");
-    expect(exitSpy).toHaveBeenCalledWith(1);
+  test("neither → CliError with setup instructions", async () => {
+    const err = await getApiKey(dir).catch((e) => e);
+    expect(err).toBeInstanceOf(CliError);
+    expect(err.message).toContain("TINIFY_API_KEY");
+    expect(err.message).toContain("tinypng.com/developers");
   });
 
-  test("exits when config has no api_key field", async () => {
-    const configDir = join(fakeHome, ".config", "tinify");
-    mkdirSync(configDir, { recursive: true });
-    writeFileSync(join(configDir, "config.json"), JSON.stringify({ other: "value" }));
-
-    await expect(getApiKey()).rejects.toThrow("EXIT");
-    expect(exitSpy).toHaveBeenCalledWith(1);
-  });
-
-  test("logs helpful setup instructions before exiting", async () => {
-    await expect(getApiKey()).rejects.toThrow("EXIT");
-    const msg = errorSpy.mock.calls[0][0];
-    expect(msg).toContain("TINIFY_API_KEY");
-    expect(msg).toContain("tinypng.com/developers");
+  test("config without api_key → CliError", async () => {
+    writeConfig({ other: "value" });
+    await expect(getApiKey(dir)).rejects.toThrow(CliError);
   });
 });
 
 describe("setApiKey", () => {
-  beforeEach(() => {
-    fakeHome = tempDir();
+  test("creates the config directory and writes api_key as JSON", async () => {
+    await setApiKey("new-key-789", dir);
+    expect(JSON.parse(readFileSync(configFile(dir), "utf-8"))).toEqual({ api_key: "new-key-789" });
   });
 
-  afterEach(() => {
-    cleanDir(fakeHome);
+  test("overwrites an existing key", async () => {
+    await setApiKey("first-key", dir);
+    await setApiKey("second-key", dir);
+    expect(await getApiKey(dir)).toBe("second-key");
   });
 
-  test("creates config directory and writes api_key as JSON", async () => {
-    await setApiKey("new-key-789");
-    const configPath = join(fakeHome, ".config", "tinify", "config.json");
-    const content = JSON.parse(readFileSync(configPath, "utf-8"));
-    expect(content.api_key).toBe("new-key-789");
+  test("the key file and its folder are private to the owner", async () => {
+    await setApiKey("secret", dir);
+    expect(statSync(configFile(dir)).mode & 0o777).toBe(0o600);
+    expect(statSync(dir).mode & 0o777).toBe(0o700);
   });
 
-  test("overwrites existing config", async () => {
-    await setApiKey("first-key");
-    await setApiKey("second-key");
-    const configPath = join(fakeHome, ".config", "tinify", "config.json");
-    const content = JSON.parse(readFileSync(configPath, "utf-8"));
-    expect(content.api_key).toBe("second-key");
+  test("tightens permissions left open by an older version", async () => {
+    mkdirSync(dir, { recursive: true, mode: 0o755 });
+    writeFileSync(configFile(dir), "{}", { mode: 0o644 });
+    await setApiKey("secret", dir);
+    expect(statSync(configFile(dir)).mode & 0o777).toBe(0o600);
+    expect(statSync(dir).mode & 0o777).toBe(0o700);
   });
 });
