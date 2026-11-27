@@ -1,0 +1,4 @@
+[install]
+# Only install package versions published at least 14 days ago (in seconds),
+# matching the Dependabot cooldown in .github/dependabot.yml.
+minimumReleaseAge = 1209600

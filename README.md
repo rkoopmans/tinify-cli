@@ -99,13 +99,13 @@ tinify photo.png --convert=webp
 
 That gives you `photo.png` (unchanged) and `photo.webp` (compressed).
 
-| Format | Result |
-|--------|--------|
+| Format | Result                              |
+| ------ | ----------------------------------- |
 | `best` | Whichever format comes out smallest |
-| `webp` | WebP |
-| `avif` | AVIF |
-| `jxl`  | JPEG XL |
-| `jpeg` | JPEG |
+| `webp` | WebP                                |
+| `avif` | AVIF                                |
+| `jxl`  | JPEG XL                             |
+| `jpeg` | JPEG                                |
 
 With `best`, Tinify compresses to every format it supports and keeps only the smallest, so the extension you get depends on the image. Flat graphics usually land on WebP; photos often land on AVIF or JPEG XL. Don't rely on the output extension being stable across files — read it from the JSON if you need it.
 
@@ -133,20 +133,20 @@ tinify ./images --convert=best --output=./web
 tinify photo.png --resize=800x600
 ```
 
-| Argument | Meaning |
-|----------|---------|
-| `--resize=800x600` | Fit inside 800x600 |
-| `--resize=800x` | Scale to 800px wide, height follows |
-| `--resize=x600` | Scale to 600px tall, width follows |
+| Argument           | Meaning                             |
+| ------------------ | ----------------------------------- |
+| `--resize=800x600` | Fit inside 800x600                  |
+| `--resize=800x`    | Scale to 800px wide, height follows |
+| `--resize=x600`    | Scale to 600px tall, width follows  |
 
 Pick how the image fills the box with `--method`:
 
-| Method | Needs | Result |
-|--------|-------|--------|
-| `fit` | both dimensions | Fits inside the box, keeps aspect ratio. Default when you give both. |
-| `scale` | one dimension | Scales to that dimension. Default when you give one. |
-| `cover` | both dimensions | Fills the box and crops the overflow, smart-cropped to the subject. |
-| `thumb` | both dimensions | Like `cover`, but cuts away flat background areas. |
+| Method  | Needs           | Result                                                               |
+| ------- | --------------- | -------------------------------------------------------------------- |
+| `fit`   | both dimensions | Fits inside the box, keeps aspect ratio. Default when you give both. |
+| `scale` | one dimension   | Scales to that dimension. Default when you give one.                 |
+| `cover` | both dimensions | Fills the box and crops the overflow, smart-cropped to the subject.  |
+| `thumb` | both dimensions | Like `cover`, but cuts away flat background areas.                   |
 
 ```bash
 tinify avatar.jpg --resize=200x200 --method=thumb
@@ -194,18 +194,18 @@ The shape is always an object with a `results` array. `failures` is present only
 
 ## All options
 
-| Option | Effect |
-|--------|--------|
-| `--convert=FORMAT` | Convert to `best`, `webp`, `avif`, `jxl` or `jpeg` |
-| `--resize=WxH` | Resize. Also `Wx` or `xH` |
-| `--method=METHOD` | `fit`, `scale`, `cover`, or `thumb`. Requires `--resize` |
-| `--output=PATH` | Write to a folder, or to `s3://bucket/path/` |
-| `--dry-run` | List what would happen. No API call, no key needed |
-| `--json` | Force JSON output |
-| `--no-progress` | Hide the progress bar |
-| `--verbose`, `-v` | Show per-file detail |
-| `--version`, `-V` | Print the version |
-| `--help`, `-h` | Print usage |
+| Option             | Effect                                                   |
+| ------------------ | -------------------------------------------------------- |
+| `--convert=FORMAT` | Convert to `best`, `webp`, `avif`, `jxl` or `jpeg`       |
+| `--resize=WxH`     | Resize. Also `Wx` or `xH`                                |
+| `--method=METHOD`  | `fit`, `scale`, `cover`, or `thumb`. Requires `--resize` |
+| `--output=PATH`    | Write to a folder, or to `s3://bucket/path/`             |
+| `--dry-run`        | List what would happen. No API call, no key needed       |
+| `--json`           | Force JSON output                                        |
+| `--no-progress`    | Hide the progress bar                                    |
+| `--verbose`, `-v`  | Show per-file detail                                     |
+| `--version`, `-V`  | Print the version                                        |
+| `--help`, `-h`     | Print usage                                              |
 
 ## API key resolution
 
