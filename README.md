@@ -263,7 +263,8 @@ TINIFY_API_KEY=... tinify ./images --output=./out
 
 ```bash
 bun install
-bun test              # unit tests
+bun test              # unit tests, and integration tests that build and run the CLI
+bun run test:live     # the npm package against the real API (needs TINIFY_KEY)
 bun run typecheck     # tsc --noEmit
 bun run lint          # oxlint
 bun run format        # oxfmt (format:check to verify only)
@@ -275,6 +276,17 @@ make npm              # npm package: dist/tinify.mjs for Node, and its tarball i
 
 The npm package is `src/` bundled into one JavaScript file that runs on Node, so `src/`
 can't use Bun-only APIs (`Bun.*`, `bun:*` imports). Tests can use Bun's APIs.
+
+The integration tests (`tests/cli.test.ts`) run `make build` and `make npm`, install the
+npm package from its tarball into a temp folder, and run it on Node: every command, error
+and dry run, with no API calls. The Bun binary only has to show that it runs. They need
+`make`, Node 20.12 or later and npm, and they leave their builds in `dist/`.
+
+The live tests (`tests/live.e2e.ts`) run the npm package against the real Tinify API:
+compressing, converting, a wrong key, an unusable `--output` and an S3 store that Tinify
+refuses. Put a key in `.env` as `TINIFY_KEY=...` (Bun reads it; git ignores it). A run
+spends about 4 compressions, so `bun test` leaves them out. CI runs them on every push to
+`main`, with the key from the `TINIFY_KEY` repository secret.
 
 ### Releasing
 
