@@ -17,7 +17,7 @@ import {
   s3Url,
 } from "./output";
 import type { ResizeOptions } from "./resize";
-import { preflightS3, type S3Credentials, type S3Preflight, s3Credentials } from "./s3";
+import { type S3Credentials, s3Credentials } from "./s3";
 import type { UI } from "./ui";
 import { writeFileAtomic } from "./write-file";
 
@@ -118,7 +118,7 @@ function abortReason(err: Error, probingS3: boolean): string | undefined {
   if (err instanceof tinify.AccountError) return `Tinify rejected the request: ${err.message}`;
   if (probingS3 && !isFileSpecific(err)) {
     return (
-      `first S3 upload failed (${err.message}). Check the bucket permissions, ` +
+      `first S3 upload failed (${err.message}). Check the S3 settings, ` +
       "or rerun with --output=<dir> to save locally"
     );
   }
@@ -228,7 +228,6 @@ async function compressFile(
 export async function compressFiles(
   files: ResolvedFile[],
   options: CompressOptions,
-  preflight: S3Preflight = preflightS3,
 ): Promise<CompressSummary> {
   const { ui } = options;
   const target = options.output;
@@ -236,7 +235,6 @@ export async function compressFiles(
   // tinify.fromFile() uploads (and bills) immediately, so everything that can be
   // checked without spending a credit is checked here, before the first file.
   const s3 = target.kind === "s3" ? checkS3Output(target, files, options) : undefined;
-  if (target.kind === "s3" && s3 && !options.dryRun) await preflight(target.bucket, s3);
 
   const done: Array<[number, CompressResult]> = [];
   const failed: Array<[number, FileFailure]> = [];
@@ -259,8 +257,10 @@ export async function compressFiles(
     }
   });
 
-  // S3 write permission can only be proven by a write, so uploads go one at a
-  // time until one succeeds: a broken role costs one credit, not one per file.
+  // Tinify only checks the S3 keys, bucket, region and write permission when it
+  // stores a result, and the upload before it already used a credit. So uploads
+  // go one at a time until one is stored: wrong S3 settings cost one credit, not
+  // one per file.
   let probingS3 = s3 !== undefined && !options.dryRun;
   let stopReason: string | undefined;
 

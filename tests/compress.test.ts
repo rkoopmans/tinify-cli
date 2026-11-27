@@ -14,9 +14,6 @@ import { parseOutputTarget } from "../src/output";
 
 const { AccountError, ClientError } = tinifyMock.default;
 
-/** Stub for the S3 preflight so tests never touch the network. */
-const noPreflight = async () => {};
-
 let t: ReturnType<typeof makeTinifyMock>;
 let dir: string;
 let ui: ReturnType<typeof mockUI>;
@@ -180,11 +177,7 @@ describe("S3 output", () => {
   test("stores each file under the folder key, with the AWS credentials", async () => {
     const file = imageFile(dir, "sub/photo.png");
 
-    const { results } = await compressFiles(
-      [file],
-      opts({ output: "s3://mybucket/images/" }),
-      noPreflight,
-    );
+    const { results } = await compressFiles([file], opts({ output: "s3://mybucket/images/" }));
 
     expect(t.source.store).toHaveBeenCalledWith({
       service: "s3",
@@ -201,7 +194,6 @@ describe("S3 output", () => {
     await compressFiles(
       [imageFile(dir, "photo.png")],
       opts({ output: "s3://b/images/", convert: "webp" }),
-      noPreflight,
     );
     expect(t.source.store).toHaveBeenCalledWith(
       expect.objectContaining({ path: "b/images/photo.webp" }),
@@ -212,18 +204,14 @@ describe("S3 output", () => {
     const a = { ...imageFile(dir, "a/logo.png"), relativePath: "logo.png" };
     const b = { ...imageFile(dir, "b/logo.png"), relativePath: "logo.png" };
 
-    const { failures } = await compressFiles([a, b], opts({ output: "s3://b/x/" }), noPreflight);
+    const { failures } = await compressFiles([a, b], opts({ output: "s3://b/x/" }));
 
     expect(t.source.store).toHaveBeenCalledTimes(1);
     expect(failures[0]!.message).toContain("output collision");
   });
 
   test("an exact key (no trailing slash) takes a single file", async () => {
-    await compressFiles(
-      [imageFile(dir, "photo.png")],
-      opts({ output: "s3://b/hero.png" }),
-      noPreflight,
-    );
+    await compressFiles([imageFile(dir, "photo.png")], opts({ output: "s3://b/hero.png" }));
     expect(t.source.store).toHaveBeenCalledWith(expect.objectContaining({ path: "b/hero.png" }));
   });
 
@@ -232,13 +220,11 @@ describe("S3 output", () => {
     ["--convert=best into a folder", { output: "s3://b/x/", convert: "best" as const }, "best"],
   ])("%s → CliError before anything is uploaded", async (_, overrides, message) => {
     const files = [imageFile(dir, "a.png"), imageFile(dir, "b.png")];
-    const preflight = mock(noPreflight);
 
-    const run = compressFiles(files, opts(overrides), preflight);
+    const run = compressFiles(files, opts(overrides));
 
     await expect(run).rejects.toThrow(CliError);
     await expect(run).rejects.toThrow(message);
-    expect(preflight).not.toHaveBeenCalled();
     expect(t.default.fromFile).not.toHaveBeenCalled();
     expect(ui.start).not.toHaveBeenCalled();
   });
@@ -248,34 +234,9 @@ describe("S3 output", () => {
     restoreEnv = setEnv({ AWS_ACCESS_KEY_ID: undefined, AWS_SECRET_ACCESS_KEY: undefined });
 
     await expect(
-      compressFiles([imageFile(dir, "a.png")], opts({ output: "s3://b/x/" }), noPreflight),
+      compressFiles([imageFile(dir, "a.png")], opts({ output: "s3://b/x/" })),
     ).rejects.toThrow("AWS_ACCESS_KEY_ID");
     expect(t.default.fromFile).not.toHaveBeenCalled();
-  });
-
-  test("the preflight gets bucket and credentials; its failure stops the run first", async () => {
-    const preflight = mock(async () => {
-      throw new CliError("S3 preflight failed: NoSuchBucket");
-    });
-
-    await expect(
-      compressFiles([imageFile(dir, "a.png")], opts({ output: "s3://mybucket/x/" }), preflight),
-    ).rejects.toThrow("NoSuchBucket");
-    expect(preflight).toHaveBeenCalledWith(
-      "mybucket",
-      expect.objectContaining({ accessKeyId: "AKID", secretAccessKey: "SECRET" }),
-    );
-    expect(t.default.fromFile).not.toHaveBeenCalled();
-  });
-
-  test("a dry run skips the preflight", async () => {
-    const preflight = mock(noPreflight);
-    await compressFiles(
-      [imageFile(dir, "a.png")],
-      opts({ output: "s3://b/x/", dryRun: true }),
-      preflight,
-    );
-    expect(preflight).not.toHaveBeenCalled();
   });
 
   test("first upload fails on the bucket → stop; the rest are reported as not processed", async () => {
@@ -284,11 +245,7 @@ describe("S3 output", () => {
       throw new ClientError("Access Denied", 403);
     });
 
-    const { results, failures } = await compressFiles(
-      files,
-      opts({ output: "s3://b/x/" }),
-      noPreflight,
-    );
+    const { results, failures } = await compressFiles(files, opts({ output: "s3://b/x/" }));
 
     expect(t.default.fromFile).toHaveBeenCalledTimes(1);
     expect(results).toEqual([]);
@@ -306,11 +263,7 @@ describe("S3 output", () => {
       return t.source;
     });
 
-    const { results, failures } = await compressFiles(
-      files,
-      opts({ output: "s3://b/x/" }),
-      noPreflight,
-    );
+    const { results, failures } = await compressFiles(files, opts({ output: "s3://b/x/" }));
 
     expect(results.map((r) => r.relativePath)).toEqual(["b.png", "c.png"]);
     expect(failures.map((f) => f.path)).toEqual(["broken.png"]);
@@ -331,7 +284,7 @@ describe("S3 output", () => {
       } as never;
     });
 
-    await compressFiles(files, opts({ output: "s3://b/x/" }), noPreflight);
+    await compressFiles(files, opts({ output: "s3://b/x/" }));
 
     expect(peaks[0]).toBe(1);
     expect(peaks[1]).toBe(1); // the second upload only starts after the first succeeded
@@ -346,11 +299,7 @@ describe("S3 output", () => {
       return t.meta;
     });
 
-    const { results, failures } = await compressFiles(
-      files,
-      opts({ output: "s3://b/x/" }),
-      noPreflight,
-    );
+    const { results, failures } = await compressFiles(files, opts({ output: "s3://b/x/" }));
 
     expect(t.default.fromFile).toHaveBeenCalledTimes(4);
     expect(results).toHaveLength(3);
