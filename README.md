@@ -6,6 +6,32 @@ Supports `.png`, `.jpg`, `.jpeg`, `.webp`, `.avif` and `.jxl`.
 
 ## Install
 
+### With npm
+
+You need Node 20.12 or later:
+
+```bash
+npm install -g @tinify/cli
+```
+
+### Download the binary
+
+The binaries run on macOS and Linux, on arm64 (Apple Silicon) and x64. Each
+[release](https://github.com/tinify/tinify-cli/releases) has a binary for every platform:
+`tinify-darwin-arm64` (Apple Silicon Macs), `tinify-darwin-x64` (Intel Macs),
+`tinify-linux-arm64` and `tinify-linux-x64`, and `SHA256SUMS` to check them against.
+
+```bash
+curl -fsSL -o tinify https://github.com/tinify/tinify-cli/releases/latest/download/tinify-darwin-arm64
+chmod +x tinify
+sudo mv tinify /usr/local/bin/tinify
+```
+
+On macOS, download it with `curl` as above: the binaries aren't notarized, so macOS refuses
+to run one downloaded in a browser. `xattr -d com.apple.quarantine tinify` lifts that.
+
+### Build from source
+
 You need [Bun](https://bun.sh) installed. If you don't have it:
 
 ```bash
@@ -244,7 +270,36 @@ bun run format        # oxfmt (format:check to verify only)
 make check            # all of the above, as CI runs them
 make build            # binary at dist/tinify
 make release          # macOS + Linux binaries and SHA256SUMS; run on macOS (needs codesign)
+make npm              # npm package: dist/tinify.mjs for Node, and its tarball in dist/npm
 ```
+
+The npm package is `src/` bundled into one JavaScript file that runs on Node, so `src/`
+can't use Bun-only APIs (`Bun.*`, `bun:*` imports). Tests can use Bun's APIs.
+
+### Releasing
+
+Releases are cut by [release-please](https://github.com/googleapis/release-please), which
+reads the commit messages on `main`, so they follow
+[Conventional Commits](https://www.conventionalcommits.org/). When you squash-merge, that's
+the PR title.
+
+| Commit                                                   | Next version         |
+| -------------------------------------------------------- | -------------------- |
+| `fix: ...`                                               | patch: 1.0.0 → 1.0.1 |
+| `feat: ...`                                              | minor: 1.0.0 → 1.1.0 |
+| `feat!: ...`, or a `BREAKING CHANGE:` footer             | major: 1.0.0 → 2.0.0 |
+| `docs:`, `chore:`, `ci:`, `test:`, `refactor:`, `build:` | no release           |
+
+On every push to `main`, the Release workflow keeps a release PR open with the next version
+and its CHANGELOG entry. Merging it tags the release, attaches the binaries to the GitHub
+Release, and publishes `@tinify/cli` to npm.
+
+Every push to `main` also builds the binaries and the npm package of that commit, versioned
+`<last release>-dev.<run>+<commit>`. They're kept as the `tinify-<version>` artifact on the
+workflow run.
+
+If uploading or publishing a release fails, run the Release workflow by hand with the
+release's tag. It skips what's already published.
 
 ## License
 

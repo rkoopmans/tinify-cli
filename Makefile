@@ -1,4 +1,4 @@
-.PHONY: build clean release test typecheck lint check
+.PHONY: build clean release npm test typecheck lint check
 
 NAME := tinify
 SRC := src/index.ts
@@ -19,6 +19,13 @@ release: clean
 	codesign -s - $(DIST)/$(NAME)-darwin-arm64
 	codesign -s - $(DIST)/$(NAME)-darwin-x64
 	cd $(DIST) && shasum -a 256 $(NAME)-* > SHA256SUMS
+
+# The npm package: the CLI bundled into one JavaScript file for Node, and its tarball.
+# Its dependencies are bundled in, which is why package.json lists them as devDependencies.
+npm:
+	bun build --target=node $(SRC) --outfile $(DIST)/$(NAME).mjs
+	mkdir -p $(DIST)/npm
+	npm pack --pack-destination $(DIST)/npm
 
 test:
 	bun test
