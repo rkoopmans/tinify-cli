@@ -77,11 +77,12 @@ describe("the npm package on Node", () => {
   });
 
   test.each([
-    [["--frobnicate"], "unknown option: --frobnicate"],
+    [["--frobnicate"], "Unknown option '--frobnicate'"],
     [[], "usage: tinify <files...>"],
     [["a.png", "--convert=tiff"], "invalid format: tiff"],
     [["a.png", "--method=cover"], "--method requires --resize"],
-    [["register", "--email=a@b.c"], "unknown option: --email=a@b.c"],
+    [["register", "--email=a@b.c"], "Unknown option '--email'"],
+    [["a.png", "--convert"], "'--convert <value>' argument missing"],
     [["version", "a.png"], "use ./version"],
   ])("%p → exit 1, `tinify: %s` on stderr, nothing on stdout", (args, message) => {
     const { code, stdout, stderr } = tinify(args);

@@ -20,8 +20,8 @@ describe("parseArgs", () => {
     ["--version", "version"],
     ["-V", "version"],
     ["--json", "json"],
-    ["--no-progress", "noProgress"],
-    ["--dry-run", "dryRun"],
+    ["--no-progress", "no-progress"],
+    ["--dry-run", "dry-run"],
     ["--verbose", "verbose"],
     ["-v", "verbose"],
   ])("%s sets %s (default false)", (flag, field) => {
@@ -41,11 +41,25 @@ describe("parseArgs", () => {
 
   test("unknown option throws a CliError", () => {
     expect(() => parse("--unknown")).toThrow(CliError);
-    expect(() => parse("--unknown")).toThrow("unknown option: --unknown");
+    expect(() => parse("--unknown")).toThrow("Unknown option '--unknown'");
+    expect(() => parse("-x")).toThrow("Unknown option '-x'");
   });
 
-  test("a value flag without '=' is an unknown option", () => {
-    expect(() => parse("img.png", "--output", "out")).toThrow("unknown option: --output");
+  test("a value can follow its option after a space", () => {
+    expect(parse("img.png", "--output", "out")).toMatchObject({
+      output: "out",
+      positional: ["img.png"],
+    });
+  });
+
+  test("a missing value, or a value on a flag, throws a CliError", () => {
+    expect(() => parse("img.png", "--convert")).toThrow(CliError);
+    expect(() => parse("img.png", "--convert")).toThrow("'--convert <value>' argument missing");
+    expect(() => parse("img.png", "--json=1")).toThrow("'--json' does not take an argument");
+  });
+
+  test("short flags combine", () => {
+    expect(parse("img.png", "-vV")).toMatchObject({ verbose: true, version: true });
   });
 
   test("-- ends option parsing: later words are files, even dashed ones", () => {
@@ -60,7 +74,7 @@ describe("parseArgs — subcommands", () => {
   test("config --key", () => {
     expect(parse("config", "--key=abc123")).toMatchObject({
       command: "config",
-      configKey: "abc123",
+      key: "abc123",
     });
   });
 
@@ -71,6 +85,14 @@ describe("parseArgs — subcommands", () => {
   test("version", () => {
     expect(parse("version")).toMatchObject({ command: "version", positional: [] });
     expect(() => parse("version", "photo.png")).toThrow("use ./version");
+  });
+
+  test("options may come before the subcommand", () => {
+    expect(parse("--verbose", "config", "--key=abc")).toMatchObject({
+      command: "config",
+      key: "abc",
+      verbose: true,
+    });
   });
 
   test("only the first word can be a subcommand", () => {
@@ -94,7 +116,7 @@ describe("parseArgs — subcommands", () => {
   });
 
   test("--email/--name are no longer options", () => {
-    expect(() => parse("register", "--email=a@b.c")).toThrow("unknown option: --email=a@b.c");
-    expect(() => parse("register", "--name=x")).toThrow("unknown option: --name=x");
+    expect(() => parse("register", "--email=a@b.c")).toThrow("Unknown option '--email'");
+    expect(() => parse("register", "--name=x")).toThrow("Unknown option '--name'");
   });
 });

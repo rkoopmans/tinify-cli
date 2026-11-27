@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 
+import { parseArgs as parseArgv } from "node:util";
+
 import tinify from "tinify";
 
 import pkg from "../package.json";
@@ -55,110 +57,70 @@ Config:
 
 type Command = "compress" | "config" | "register" | "version";
 
-export interface ParsedArgs {
-  command: Command;
-  positional: string[];
-  convert?: string;
-  output?: string;
-  resize?: string;
-  method?: string;
-  configKey?: string;
-  json: boolean;
-  noProgress: boolean;
-  dryRun: boolean;
-  verbose: boolean;
-  help: boolean;
-  version: boolean;
-}
-
-type ValueField = "convert" | "output" | "resize" | "method" | "configKey";
-
-const VALUE_FLAGS: ReadonlyArray<readonly [prefix: string, field: ValueField]> = [
-  ["--convert=", "convert"],
-  ["--output=", "output"],
-  ["--resize=", "resize"],
-  ["--method=", "method"],
-  ["--key=", "configKey"],
-];
-
-const BOOLEAN_FLAGS: Record<
-  string,
-  "json" | "noProgress" | "dryRun" | "verbose" | "help" | "version"
-> = {
-  "--json": "json",
-  "--no-progress": "noProgress",
-  "--dry-run": "dryRun",
-  "--verbose": "verbose",
-  "-v": "verbose",
-  "--help": "help",
-  "-h": "help",
-  "--version": "version",
-  "-V": "version",
-};
+/** Every option. util.parseArgs rejects any other, a value on a flag, and a missing value. */
+const OPTIONS = {
+  convert: { type: "string" },
+  output: { type: "string" },
+  resize: { type: "string" },
+  method: { type: "string" },
+  key: { type: "string" },
+  json: { type: "boolean", default: false },
+  "no-progress": { type: "boolean", default: false },
+  "dry-run": { type: "boolean", default: false },
+  verbose: { type: "boolean", short: "v", default: false },
+  help: { type: "boolean", short: "h", default: false },
+  version: { type: "boolean", short: "V", default: false },
+} as const;
 
 function isCommand(word: string): word is Exclude<Command, "compress"> {
   return word === "config" || word === "register" || word === "version";
 }
 
-export function parseArgs(argv: string[]): ParsedArgs {
-  const parsed: ParsedArgs = {
-    command: "compress",
-    positional: [],
-    json: false,
-    noProgress: false,
-    dryRun: false,
-    verbose: false,
-    help: false,
-    version: false,
-  };
-  let endOfOptions = false;
-
-  for (const arg of argv.slice(2)) {
-    if (endOfOptions || !arg.startsWith("-")) {
-      // A subcommand is only recognised as the first word, so it can't swallow
-      // a file argument that happens to be called "config", "register" or "version".
-      if (
-        !endOfOptions &&
-        parsed.positional.length === 0 &&
-        parsed.command === "compress" &&
-        isCommand(arg)
-      ) {
-        parsed.command = arg;
-      } else {
-        parsed.positional.push(arg);
-      }
-      continue;
+function parseOptions(args: string[]) {
+  try {
+    return parseArgv({
+      args,
+      options: OPTIONS,
+      allowPositionals: true,
+      strict: true,
+      tokens: true,
+    });
+  } catch (err) {
+    // ERR_PARSE_ARGS_*: an unknown option, or a value missing or where none belongs.
+    if ((err as NodeJS.ErrnoException).code?.startsWith("ERR_PARSE_ARGS_")) {
+      throw new CliError((err as Error).message);
     }
-    if (arg === "--") {
-      endOfOptions = true;
-      continue;
-    }
-    const flag = BOOLEAN_FLAGS[arg];
-    if (flag) {
-      parsed[flag] = true;
-      continue;
-    }
-    const match = VALUE_FLAGS.find(([prefix]) => arg.startsWith(prefix));
-    if (!match) throw new CliError(`unknown option: ${arg}`);
-    const [prefix, field] = match;
-    parsed[field] = arg.slice(prefix.length);
+    throw err;
   }
+}
 
-  if (parsed.configKey !== undefined && parsed.command !== "config") {
+/** The subcommand, the file arguments, and util.parseArgs' values, keyed by option name. */
+export type ParsedArgs = ReturnType<typeof parseArgs>;
+
+export function parseArgs(argv: string[]) {
+  const { values, positionals, tokens } = parseOptions(argv.slice(2));
+
+  // A subcommand is only recognised as the first word, and not after "--", so it can't
+  // swallow a file argument that happens to be called "config", "register" or "version".
+  const first = tokens.find((token) => token.kind !== "option");
+  const command = first?.kind === "positional" && isCommand(first.value) ? first.value : "compress";
+  if (command !== "compress") positionals.shift();
+
+  if (values.key !== undefined && command !== "config") {
     throw new CliError("--key only works with `tinify config`");
   }
-  if (parsed.command !== "compress" && parsed.positional.length > 0) {
+  if (command !== "compress" && positionals.length > 0) {
     throw new CliError(
-      `\`tinify ${parsed.command}\` takes no file arguments. ` +
-        `To compress a directory named "${parsed.command}", use ./${parsed.command}`,
+      `\`tinify ${command}\` takes no file arguments. ` +
+        `To compress a directory named "${command}", use ./${command}`,
     );
   }
-  return parsed;
+  return { command, positional: positionals, ...values };
 }
 
 /** Turns the compress flags into options, rejecting bad values before any file or network access. */
 export function buildCompressOptions(args: ParsedArgs): Omit<CompressOptions, "ui"> {
-  const { convert, resize, method, dryRun } = args;
+  const { convert, resize, method, "dry-run": dryRun } = args;
   if (convert !== undefined && !isConvertFormat(convert)) {
     throw new CliError(`invalid format: ${convert}. Must be one of: ${CONVERT_FORMATS.join(", ")}`);
   }
@@ -231,12 +193,12 @@ export async function run(argv: string[], deps: Deps = defaultDeps): Promise<num
   }
 
   if (args.command === "config") {
-    if (!args.configKey) {
+    if (!args.key) {
       throw new CliError(
         'usage: tinify config --key=<api_key>\nTo compress a directory named "config", use ./config',
       );
     }
-    await deps.setApiKey(args.configKey);
+    await deps.setApiKey(args.key);
     console.log("API key saved.");
     return 0;
   }
@@ -247,10 +209,10 @@ export async function run(argv: string[], deps: Deps = defaultDeps): Promise<num
 
   const options = buildCompressOptions(args);
   const mode = args.json || !deps.isTTY() ? "json" : "tui";
-  const ui = deps.createUI(mode, { progress: !args.noProgress, verbose: args.verbose });
+  const ui = deps.createUI(mode, { progress: !args["no-progress"], verbose: args.verbose });
   const files = await deps.resolveFiles(args.positional, (message) => ui.error(message));
 
-  if (!args.dryRun) {
+  if (!args["dry-run"]) {
     deps.setTinifyKey(await deps.getApiKey());
     await deps.validateKey();
   }
