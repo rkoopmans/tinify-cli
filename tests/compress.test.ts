@@ -204,6 +204,30 @@ describe("local destination is checked before anything is uploaded", () => {
     expect(results.map((r) => r.relativePath)).toEqual(["b.png"]);
   });
 
+  test.skipIf(process.getuid?.() === 0).each([
+    ["in place", "photo.png", {}],
+    ["converting next to it", "photo.webp", { convert: "webp" as const }],
+  ])(
+    "%s: a write-protected result file is refused before the upload, and left unchanged",
+    async (_, protectedName, overrides) => {
+      const photo = imageFile(dir, "photo.png", 100);
+      const target = join(dir, protectedName);
+      if (protectedName !== "photo.png") writeFileSync(target, Buffer.alloc(100));
+      chmodSync(target, 0o444);
+      const other = imageFile(join(dir, "other"), "b.png");
+
+      const { results, failures } = await compressFiles([photo, other], opts(overrides));
+
+      expect(t.default.fromFile).toHaveBeenCalledTimes(1);
+      expect(t.default.fromFile).toHaveBeenCalledWith(other.filePath);
+      expect(failures).toEqual([
+        { path: "photo.png", message: expect.stringContaining("is not writable") },
+      ]);
+      expect(results.map((r) => r.relativePath)).toEqual(["b.png"]);
+      expect(readFileSync(target)).toEqual(Buffer.alloc(100));
+    },
+  );
+
   test.each(["ENOSPC", "EDQUOT", "EROFS"])(
     "%s while writing a result stops the run: the next upload would fail too",
     async (code) => {

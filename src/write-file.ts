@@ -1,6 +1,16 @@
 import { randomUUID } from "node:crypto";
-import type { Stats } from "node:fs";
-import { chmod, chown, mkdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { constants, type Stats } from "node:fs";
+import {
+  access,
+  chmod,
+  chown,
+  mkdir,
+  realpath,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
 /**
@@ -8,8 +18,10 @@ import { basename, dirname, join } from "node:path";
  * interrupted write never leaves a truncated file where the original was.
  *
  * Like a plain writeFile, overwriting keeps the existing file's permissions, owner
- * and group, and writes through a symlink. `mode`, if given, sets the permissions
- * instead. If the owner and group can't be kept, the original is left untouched.
+ * and group, writes through a symlink, and fails on a file this process may not
+ * write: rename itself only needs the folder to be writable. `mode`, if given, sets
+ * the permissions instead. If the owner and group can't be kept, the original is
+ * left untouched.
  */
 export async function writeFileAtomic(
   path: string,
@@ -19,6 +31,7 @@ export async function writeFileAtomic(
   await mkdir(dirname(path), { recursive: true });
   const target = await realpath(path).catch(() => path);
   const existing = await stat(target).catch(() => undefined);
+  if (existing) await checkWritable(target);
   const mode = options.mode ?? (existing ? existing.mode & 0o777 : undefined);
   const tmp = join(dirname(target), `.${basename(target)}.${randomUUID()}.tmp`);
 
@@ -31,6 +44,20 @@ export async function writeFileAtomic(
   } catch (err) {
     await rm(tmp, { force: true });
     throw err;
+  }
+}
+
+/**
+ * Throws, with the errno code, if `path` exists and this process may not write to it,
+ * as a plain write would fail. A missing file is fine: it can be created.
+ */
+export async function checkWritable(path: string): Promise<void> {
+  try {
+    await access(path, constants.W_OK);
+  } catch (err) {
+    const { code } = err as NodeJS.ErrnoException;
+    if (code === "ENOENT") return;
+    throw Object.assign(new Error(`${path} is not writable (${code})`), { code });
   }
 }
 

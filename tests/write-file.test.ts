@@ -98,6 +98,22 @@ describe("writeFileAtomic", () => {
     },
   );
 
+  test.skipIf(process.getuid?.() === 0)(
+    "a write-protected file is refused and left unchanged, as a plain write would",
+    async () => {
+      const path = join(dir, "img.png");
+      writeFileSync(path, "old");
+      chmodSync(path, 0o444);
+
+      const err = await writeFileAtomic(path, "new").catch((e) => e);
+
+      expect(err.code).toBe("EACCES");
+      expect(readFileSync(path, "utf-8")).toBe("old");
+      expect(mode(path)).toBe(0o444);
+      expect(readdirSync(dir)).toEqual(["img.png"]);
+    },
+  );
+
   test("a failed write leaves no temp file behind", async () => {
     const path = join(dir, "taken");
     mkdirSync(join(path, "child"), { recursive: true }); // a directory can't be replaced by a file

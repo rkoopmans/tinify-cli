@@ -21,7 +21,7 @@ import {
 import type { ResizeOptions } from "./resize";
 import { type S3Credentials, s3Credentials } from "./s3";
 import type { UI } from "./ui";
-import { writeFileAtomic } from "./write-file";
+import { checkWritable, writeFileAtomic } from "./write-file";
 
 export interface CompressOptions {
   output: OutputTarget;
@@ -178,10 +178,11 @@ async function compressFile(
     return { input, output: NO_OUTPUT, path: filePath, outputPath: job.outputPath, relativePath };
   }
 
-  if (target.kind === "dir") {
-    // A subfolder that can't be made would only fail the write, after the upload was paid for.
+  // Whatever would only fail the write, after the upload was paid for, fails now: a
+  // subfolder that can't be made, or a result file that is write-protected.
+  if (target.kind === "dir")
     await mkdir(dirname(resolveOutputPath(file, target)), { recursive: true });
-  }
+  if (target.kind !== "s3" && job.outputPath !== null) await checkWritable(job.outputPath);
 
   const t0 = performance.now();
   ui.verbose(`Uploading ${relativePath} (${formatBytes(input.size)})`);
