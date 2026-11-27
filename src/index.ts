@@ -19,6 +19,7 @@ Usage:
   tinify <files...>                Compress images in place
   tinify <directory>               Compress all images in a directory
   tinify <files> --convert=<fmt>   Convert image format
+  tinify version                   Show version
 
 Formats:
 ${CONVERT_HELP}
@@ -52,7 +53,7 @@ Config:
   export TINIFY_API_KEY=<key>  Or set it in the environment
 `;
 
-type Command = "compress" | "config" | "register";
+type Command = "compress" | "config" | "register" | "version";
 
 export interface ParsedArgs {
   command: Command;
@@ -96,7 +97,7 @@ const BOOLEAN_FLAGS: Record<
 };
 
 function isCommand(word: string): word is Exclude<Command, "compress"> {
-  return word === "config" || word === "register";
+  return word === "config" || word === "register" || word === "version";
 }
 
 export function parseArgs(argv: string[]): ParsedArgs {
@@ -115,7 +116,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
   for (const arg of argv.slice(2)) {
     if (endOfOptions || !arg.startsWith("-")) {
       // A subcommand is only recognised as the first word, so it can't swallow
-      // a file argument that happens to be called "config" or "register".
+      // a file argument that happens to be called "config", "register" or "version".
       if (
         !endOfOptions &&
         parsed.positional.length === 0 &&
@@ -214,7 +215,7 @@ const defaultDeps: Deps = {
 export async function run(argv: string[], deps: Deps = defaultDeps): Promise<number> {
   const args = parseArgs(argv);
 
-  if (args.version) {
+  if (args.version || args.command === "version") {
     console.log(pkg.version);
     return 0;
   }

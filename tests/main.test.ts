@@ -41,6 +41,13 @@ describe("global flags", () => {
     expect(deps.compressFiles).not.toHaveBeenCalled();
   });
 
+  test("`tinify version` prints the version and does nothing else", async () => {
+    const deps = makeDeps();
+    expect(await run(argv("version"), deps)).toBe(0);
+    expect(consoleSpy.log.mock.calls).toEqual([[expect.stringMatching(/^\d+\.\d+\.\d+/)]]);
+    expect(deps.compressFiles).not.toHaveBeenCalled();
+  });
+
   test("--help prints usage, including every resize method", async () => {
     expect(await run(argv("--help"), makeDeps())).toBe(0);
     const help = consoleSpy.log.mock.calls[0]![0] as string;

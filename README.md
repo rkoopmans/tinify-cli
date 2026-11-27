@@ -217,7 +217,7 @@ Some errors would hit every remaining file, such as an invalid key, a monthly li
 | `--json`           | Force JSON output                                        |
 | `--no-progress`    | Hide the progress bar                                    |
 | `--verbose`, `-v`  | Show per-file detail                                     |
-| `--version`, `-V`  | Print the version                                        |
+| `--version`, `-V`  | Print the version (or `tinify version`)                  |
 | `--help`, `-h`     | Print usage                                              |
 
 ## API key resolution

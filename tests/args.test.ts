@@ -68,6 +68,11 @@ describe("parseArgs — subcommands", () => {
     expect(parse("register")).toMatchObject({ command: "register", positional: [] });
   });
 
+  test("version", () => {
+    expect(parse("version")).toMatchObject({ command: "version", positional: [] });
+    expect(() => parse("version", "photo.png")).toThrow("use ./version");
+  });
+
   test("only the first word can be a subcommand", () => {
     expect(parse("photo.png", "config")).toMatchObject({
       command: "compress",
