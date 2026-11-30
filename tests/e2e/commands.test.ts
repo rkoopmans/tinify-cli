@@ -217,10 +217,10 @@ describe.each(BUILDS)("%s", (build) => {
     const { code, stderr } = await s.tinify([
       touchFile(s.work, "a.png", 10),
       "--output=s3://bucket/x/",
-      "--dry-run",
     ]);
     expect(code).toBe(1);
     expect(stderr).toContain("AWS_ACCESS_KEY_ID");
+    expect(e().api.uploads()).toHaveLength(0);
   });
 
   test("S3 output to one exact key with several files is refused", async () => {
@@ -236,15 +236,12 @@ describe.each(BUILDS)("%s", (build) => {
 
   test("a dry run into an S3 folder lists the keys it would write", async () => {
     const s = e().sandbox();
-    const { code, stdout } = await s.tinify(
-      [
-        touchFile(s.work, "a.png", 10),
-        "--output=s3://bucket/assets/",
-        "--convert=avif",
-        "--dry-run",
-      ],
-      AWS,
-    );
+    const { code, stdout } = await s.tinify([
+      touchFile(s.work, "a.png", 10),
+      "--output=s3://bucket/assets/",
+      "--convert=avif",
+      "--dry-run",
+    ]);
     expect(code).toBe(0);
     expect(parseReport(stdout).results[0]?.outputPath).toBe("s3://bucket/assets/a.avif");
   });

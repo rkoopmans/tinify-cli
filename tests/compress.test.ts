@@ -894,6 +894,17 @@ describe("S3 output", () => {
     expect(t.default.fromFile).not.toHaveBeenCalled();
   });
 
+  test("a dry run needs no AWS credentials", async () => {
+    restoreEnv();
+    restoreEnv = setEnv({ AWS_ACCESS_KEY_ID: undefined, AWS_SECRET_ACCESS_KEY: undefined });
+
+    const { results } = await compressFiles(
+      [imageFile(dir, "a.png")],
+      opts({ output: "s3://bucket/x/", dryRun: true }),
+    );
+    expect(results[0]!.outputPath).toBe("s3://bucket/x/a.png");
+  });
+
   test("first upload fails on the bucket → stop; the rest are reported as not processed", async () => {
     const files = ["a.png", "b.png", "c.png"].map((n) => imageFile(dir, n));
     t.source.store.mockImplementation(() => {

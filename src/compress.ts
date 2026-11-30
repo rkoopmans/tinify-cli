@@ -122,7 +122,7 @@ function checkS3Output(target: S3Target, files: ResolvedFile[], options: Compres
         "converting. Pick a format, e.g. --convert=webp.",
     );
   }
-  return s3Credentials();
+  return options.dryRun ? undefined : s3Credentials();
 }
 
 /**

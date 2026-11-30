@@ -240,6 +240,8 @@ Tinify checks the keys, the bucket, the region and write permission when it stor
 
 Your AWS keys are sent to Tinify, which does the upload. Use keys that can only write to this bucket.
 
+A dry run (`--dry-run`) lists the keys it would write and doesn't need the AWS keys.
+
 ## Scripting
 
 Output is JSON whenever `tinify` isn't writing to a terminal, so piping just works:
