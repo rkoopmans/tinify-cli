@@ -387,6 +387,7 @@ export async function compressFiles(
   // Set once the summary is taken: jobs that settle later change nothing.
   let finished = false;
 
+  // Never rejects: every error is the image's failure.
   const run = async (job: Job) => {
     try {
       const result = await compressFile(job, options, claims, s3);
@@ -403,8 +404,18 @@ export async function compressFiles(
     }
   };
 
+  // The loop sleeps until a job settles or the run is interrupted; both call `wake`.
+  // Each sleep is a new promise: racing the jobs and one promise of the abort instead
+  // would add a reaction to promises that live on, every turn, and on a huge folder
+  // memory would grow with each image.
+  let wake: (() => void) | undefined;
+  const sleep = () =>
+    new Promise<void>((resolve) => {
+      wake = resolve;
+    });
   const { signal } = options;
-  const interrupted = whenAborted(signal);
+  const onAbort = () => wake?.();
+  signal?.addEventListener("abort", onAbort, { once: true });
   const running = new Map<Job, Promise<void>>();
   let next = 0;
   try {
@@ -412,23 +423,29 @@ export async function compressFiles(
       if (signal?.aborted) stopReason ??= "interrupted";
       if (stopReason !== undefined) break;
       if (running.size >= (probingS3 ? 1 : CONCURRENCY)) {
-        await Promise.race([...running.values(), interrupted.promise]);
+        await sleep();
         continue;
       }
       const job = jobs[next++];
       if (!job) break;
       running.set(
         job,
-        run(job).finally(() => running.delete(job)),
+        run(job).finally(() => {
+          running.delete(job);
+          wake?.();
+        }),
       );
     }
     // Every job settles, or the run is interrupted: then only the writes in progress
     // are waited for, not the uploads in flight.
-    await Promise.race([Promise.all(running.values()), interrupted.promise]);
+    while (running.size > 0) {
+      if (signal?.aborted) break;
+      await sleep();
+    }
     if (signal?.aborted) stopReason ??= "interrupted";
     await Promise.all([...running].filter(([job]) => job.writing).map(([, task]) => task));
   } finally {
-    interrupted.stop();
+    signal?.removeEventListener("abort", onAbort);
   }
 
   // Started but unsettled: interrupted. Never started: stopped before them.
@@ -447,20 +464,4 @@ export async function compressFiles(
   if (left > 0) summary.stopped = { reason, notProcessed: left };
   await ui.finish(summary, options);
   return summary;
-}
-
-/** Resolves when `signal` aborts, never without one; `stop` removes its listener. */
-function whenAborted(signal: AbortSignal | undefined): { promise: Promise<void>; stop(): void } {
-  let onAbort: (() => void) | undefined;
-  const promise = new Promise<void>((resolve) => {
-    onAbort = () => resolve();
-    if (signal?.aborted) resolve();
-    else signal?.addEventListener("abort", onAbort, { once: true });
-  });
-  return {
-    promise,
-    stop() {
-      if (onAbort) signal?.removeEventListener("abort", onAbort);
-    },
-  };
 }
