@@ -180,23 +180,22 @@ function isFileSpecific(err: Error): boolean {
   return typeof (err as NodeJS.ErrnoException).code === "string";
 }
 
-/** Failed uploads, with no S3 upload stored yet, before the S3 settings are blamed. */
-const S3_PROBE_ATTEMPTS = 3;
-
 /**
  * Returns why the run must stop after `err`, or undefined to carry on with the
  * next file. Stopping is for errors every remaining file would hit too.
  */
-function abortReason(err: Error, s3Failures: number): string | undefined {
+function abortReason(err: Error, probingS3: boolean): string | undefined {
   if (err instanceof tinify.AccountError) return `Tinify rejected the request: ${err.message}`;
   const { code } = err as NodeJS.ErrnoException;
   if (code !== undefined && SHARED_WRITE_ERRORS.has(code)) {
     return `can't write results (${err.message})`;
   }
-  if (s3Failures >= S3_PROBE_ATTEMPTS) {
+  // Wrong S3 settings would fail every upload, at a credit each. Tinify's error can't
+  // tell them apart from a problem with this image, so the message names both.
+  if (probingS3 && !isFileSpecific(err)) {
     return (
-      `S3 uploads failed ${S3_PROBE_ATTEMPTS} times in a row (${err.message}). Check the S3 settings, ` +
-      "or rerun with --output=<dir> to save locally"
+      `first S3 upload failed (${err.message}). If the S3 settings are wrong, fix them; ` +
+      "if this image is the problem, rerun without it; or rerun with --output=<dir> to save locally"
     );
   }
   return undefined;
@@ -382,8 +381,6 @@ export async function compressFiles(
   // go one at a time until one is stored: wrong S3 settings cost one credit, not
   // one per file.
   let probingS3 = s3 !== undefined && !options.dryRun;
-  // Failures while probing that aren't the file's fault; file-specific ones don't count.
-  let s3Failures = 0;
   let stopReason: string | undefined;
   // Set once the summary is taken: jobs that settle later change nothing.
   let finished = false;
@@ -400,8 +397,7 @@ export async function compressFiles(
       if (finished || e instanceof InterruptedError) return;
       const err = toError(e);
       fail(job.index, job.file, err);
-      if (probingS3 && !isFileSpecific(err)) s3Failures++;
-      stopReason ??= abortReason(err, s3Failures);
+      stopReason ??= abortReason(err, probingS3);
     }
   };
 

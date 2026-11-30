@@ -747,42 +747,10 @@ describe("S3 output", () => {
     expect(t.default.fromFile).not.toHaveBeenCalled();
   });
 
-  test("S3 refuses three uploads in a row → stop; the rest are not processed", async () => {
-    const files = ["a.png", "b.png", "c.png", "d.png", "e.png"].map((n) => imageFile(dir, n));
-    t.source.store.mockImplementation(() => {
-      throw new ClientError("Access Denied", 403);
-    });
-
-    const { results, failures, stopped } = await compressFiles(
-      files,
-      opts({ output: "s3://b/x/" }),
-    );
-
-    expect(t.default.fromFile).toHaveBeenCalledTimes(3);
-    expect(results).toEqual([]);
-    expect(failures.slice(0, 3).map((f) => f.message)).toEqual([
-      "Access Denied",
-      "Access Denied",
-      "Access Denied",
-    ]);
-    expect(failures[3]!.message).toStartWith("not processed: S3 uploads failed 3 times in a row");
-    expect(stopped).toEqual({
-      reason: expect.stringMatching(/^S3 uploads failed 3 times in a row \(Access Denied\)/),
-      notProcessed: 2,
-    });
-    expect(ui.finish).toHaveBeenCalledTimes(1);
-  });
-
-  test("a broken first image fails alone; the next is tried and the run goes on", async () => {
+  test("first upload fails on the bucket → stop; the rest are reported as not processed", async () => {
     const files = ["a.png", "b.png", "c.png"].map((n) => imageFile(dir, n));
-    let current = "";
-    t.default.fromFile.mockImplementation((path?: string) => {
-      current = path ?? "";
-      return t.source;
-    });
     t.source.store.mockImplementation(() => {
-      if (current.endsWith("a.png")) throw new ClientError("Bad image", 400);
-      return t.meta;
+      throw new ClientError("Access Denied", 403);
     });
 
     const { results, failures, stopped } = await compressFiles(
@@ -790,21 +758,18 @@ describe("S3 output", () => {
       opts({ output: "s3://b/x/" }),
     );
 
-    expect(results.map((r) => r.relativePath)).toEqual(["b.png", "c.png"]);
-    expect(failures.map((f) => f.path)).toEqual(["a.png"]);
-    expect(stopped).toBeUndefined();
-  });
-
-  test("fewer than three images, all refused: each fails, no stop", async () => {
-    const files = ["a.png", "b.png"].map((n) => imageFile(dir, n));
-    t.source.store.mockImplementation(() => {
-      throw new ClientError("Access Denied", 403);
-    });
-
-    const { failures, stopped } = await compressFiles(files, opts({ output: "s3://b/x/" }));
-
-    expect(failures.map((f) => f.message)).toEqual(["Access Denied", "Access Denied"]);
-    expect(stopped).toBeUndefined();
+    const reason =
+      "first S3 upload failed (Access Denied). If the S3 settings are wrong, fix them; " +
+      "if this image is the problem, rerun without it; or rerun with --output=<dir> to save locally";
+    expect(t.default.fromFile).toHaveBeenCalledTimes(1);
+    expect(results).toEqual([]);
+    expect(failures).toEqual([
+      { path: "a.png", message: "Access Denied" },
+      { path: "b.png", message: `not processed: ${reason}` },
+      { path: "c.png", message: `not processed: ${reason}` },
+    ]);
+    expect(stopped).toEqual({ reason, notProcessed: 2 });
+    expect(ui.finish).toHaveBeenCalledTimes(1);
   });
 
   test("first upload fails because of the file itself → try the next, still one at a time", async () => {
