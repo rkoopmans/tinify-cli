@@ -278,7 +278,7 @@ describe.each(BUILDS)("%s", (build) => {
         const { code, stdout } = await s.tinify([a, `--output=${out}`, ...flags]);
         expect(code).toBe(0);
         const result = e().api.requests.find((r) => r.path.startsWith("/output/"));
-        expect((result?.json as { resize?: unknown }).resize).toEqual(resize);
+        expect((result?.json as { resize?: unknown } | undefined)?.resize).toEqual(resize);
         if (flags.includes("--convert=webp")) {
           expect(result?.json).toMatchObject({ convert: { type: "image/webp" } });
         }
