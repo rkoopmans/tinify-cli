@@ -1,0 +1,404 @@
+/**
+ * Compressing, converting and resizing for real, against the fake: what ends up on disk,
+ * what reached the API, and what was refused before any upload.
+ */
+import { describe, expect, test } from "bun:test";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  readFileSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { isAbsolute, join, sep } from "node:path";
+
+import { BUILDS, parseReport } from "./harness";
+import { formatOfPath, type ImageFormat, MEDIA_TYPE, readMarker, writeImage } from "./images";
+import { checkedRun, knownBug, setupOnce } from "./known-bug";
+import { IS_ROOT, IS_WINDOWS, OS } from "./os";
+import { useE2E } from "./setup";
+
+const markerAt = (path: string) => readMarker(readFileSync(path));
+
+/** The file at `path` holds the result of input `id`, of media type `type`. */
+function expectResult(path: string, id: string, type: string) {
+  expect(markerAt(path)).toMatchObject({ id, gen: 1, type });
+}
+
+describe.each(BUILDS)("%s", (build) => {
+  const e = useE2E(build);
+  const uploads = () => e().api.uploads().length;
+
+  describe("inputs", () => {
+    test("an image is compressed in place", async () => {
+      const s = e().sandbox();
+      const a = writeImage(s.path("a.png"));
+      const { code, stdout } = await s.tinify([a]);
+      expect(code).toBe(0);
+      expectResult(a, "a.png", "image/png");
+      expect(parseReport(stdout).results[0]?.outputPath).toBe(a);
+      expect(uploads()).toBe(1);
+    });
+
+    test("files and a folder, walked recursively", async () => {
+      const s = e().sandbox();
+      const a = writeImage(s.path("a.png"));
+      writeImage(s.path("dir", "b.jpg"));
+      writeImage(s.path("dir", "sub", "c.webp"));
+      writeFileSync(s.path("dir", "notes.txt"), "notes");
+      const { code, stdout, stderr } = await s.tinify([a, s.path("dir")]);
+      expect(code).toBe(0);
+      expect(parseReport(stdout).results).toHaveLength(3);
+      expect(readFileSync(s.path("dir", "notes.txt"), "utf8")).toBe("notes");
+      expect(stderr).toBe("");
+    });
+
+    test("missing and unsupported inputs are warned about; the rest is done", async () => {
+      const s = e().sandbox();
+      const a = writeImage(s.path("a.png"));
+      writeFileSync(s.path("notes.txt"), "notes");
+      const { code, stderr } = await s.tinify([s.path("nope.png"), s.path("notes.txt"), a]);
+      expect(code).toBe(0);
+      expect(stderr).toContain("not found");
+      expect(stderr).toContain("unsupported format");
+      expectResult(a, "a.png", "image/png");
+    });
+
+    test("the same file twice and overlapping inputs are uploaded once", async () => {
+      const s = e().sandbox();
+      const a = writeImage(s.path("a.png"));
+      const c = writeImage(s.path("dir", "sub", "c.webp"));
+      const { code } = await s.tinify([s.path("dir"), s.path("dir", "sub"), c, a, a]);
+      expect(code).toBe(0);
+      expect(uploads()).toBe(2);
+    });
+
+    test("every extension, also in capitals", async () => {
+      const s = e().sandbox();
+      const names = ["a.png", "b.jpg", "c.jpeg", "d.webp", "e.avif", "f.jxl", "G.PNG", "h.JpEg"];
+      const files = names.map((name) => writeImage(s.path(name)));
+      const { code, stdout } = await s.tinify(files);
+      expect(code).toBe(0);
+      expect(parseReport(stdout).results).toHaveLength(8);
+      for (const [i, file] of files.entries()) {
+        expectResult(file, names[i]!, MEDIA_TYPE[formatOfPath(file)]);
+      }
+    });
+
+    test("relative paths and trailing separators", async () => {
+      const s = e().sandbox();
+      writeImage(s.path("images", "a.png"));
+      writeImage(s.path("images", "sub", "b.png"));
+      const { code, stdout } = await s.tinify([`images${sep}`, `--output=out${sep}`]);
+      expect(code).toBe(0);
+      expectResult(s.path("out", "a.png"), "a.png", "image/png");
+      expectResult(s.path("out", "sub", "b.png"), "b.png", "image/png");
+      for (const result of parseReport(stdout).results) expect(isAbsolute(result.path)).toBe(true);
+    });
+  });
+
+  describe("in place", () => {
+    test.skipIf(IS_WINDOWS)("permission bits are kept", async () => {
+      const s = e().sandbox();
+      const a = writeImage(s.path("a.png"));
+      chmodSync(a, 0o640);
+      expect((await s.tinify([a])).code).toBe(0);
+      expect(statSync(a).mode & 0o777).toBe(0o640);
+    });
+
+    // chmod 444 sets the read-only flag on Windows.
+    test.skipIf(IS_ROOT)("a write-protected image is refused before its upload", async () => {
+      const s = e().sandbox();
+      const a = writeImage(s.path("a.png"));
+      chmodSync(a, 0o444);
+      const before = readFileSync(a);
+      try {
+        const { code, stdout } = await s.tinify([a]);
+        expect(code).toBe(1);
+        expect(parseReport(stdout).failures?.[0]?.message).toContain("is not writable");
+        expect(uploads()).toBe(0);
+        expect(readFileSync(a)).toEqual(before);
+      } finally {
+        chmodSync(a, 0o644);
+      }
+    });
+
+    test("an image reached through a symlink: the target gets the result, the link stays", async () => {
+      const s = e().sandbox();
+      const real = writeImage(s.path("real.png"));
+      const link = s.path("link.png");
+      symlinkSync("real.png", link, "file");
+      expect((await s.tinify([link])).code).toBe(0);
+      expectResult(real, "real.png", "image/png");
+      expect(lstatSync(link).isSymbolicLink()).toBe(true);
+    });
+
+    test("--convert without --output writes next to the original, which stays", async () => {
+      const s = e().sandbox();
+      const a = writeImage(s.path("a.png"));
+      const before = readFileSync(a);
+      expect((await s.tinify([a, "--convert=webp"])).code).toBe(0);
+      expectResult(s.path("a.webp"), "a.png", "image/webp");
+      expect(readFileSync(a)).toEqual(before);
+    });
+  });
+
+  describe("--output", () => {
+    test("mirrors subfolders and creates missing folders", async () => {
+      const s = e().sandbox();
+      const a = writeImage(s.path("dir", "a.png"));
+      writeImage(s.path("dir", "sub", "b.png"));
+      const before = readFileSync(a);
+      const out = s.path("out", "x");
+      expect((await s.tinify([s.path("dir"), `--output=${out}`])).code).toBe(0);
+      expectResult(join(out, "a.png"), "a.png", "image/png");
+      expectResult(join(out, "sub", "b.png"), "b.png", "image/png");
+      expect(readFileSync(a)).toEqual(before);
+    });
+
+    test("naming a file is refused before any upload", async () => {
+      const s = e().sandbox();
+      const a = writeImage(s.path("a.png"));
+      writeFileSync(s.path("out"), "keep me");
+      const { code, stderr } = await s.tinify([a, `--output=${s.path("out")}`]);
+      expect(code).toBe(1);
+      expect(stderr).toContain("is a file, not a folder");
+      expect(uploads()).toBe(0);
+      expect(readFileSync(s.path("out"), "utf8")).toBe("keep me");
+    });
+
+    test("a different file at a result's path is refused, not replaced", async () => {
+      const s = e().sandbox();
+      const a = writeImage(s.path("a.png"));
+      writeImage(s.path("out", "a.png"), "png", "keep me");
+      const kept = readFileSync(s.path("out", "a.png"));
+      const { code, stdout } = await s.tinify([a, `--output=${s.path("out")}`]);
+      expect(code).toBe(1);
+      expect(parseReport(stdout).failures?.[0]?.message).toContain("already exists");
+      expect(uploads()).toBe(0);
+      expect(readFileSync(s.path("out", "a.png"))).toEqual(kept);
+    });
+
+    test("two inputs with one result: the second is refused, the first is written", async () => {
+      const s = e().sandbox();
+      const png = writeImage(s.path("a.png"));
+      const jpg = writeImage(s.path("a.jpg"));
+      const { code, stdout } = await s.tinify([png, jpg, "--convert=webp"]);
+      expect(code).toBe(1);
+      const { failures } = parseReport(stdout);
+      expect(failures).toHaveLength(1);
+      expect(failures?.[0]?.path).toBe("a.jpg");
+      expect(failures?.[0]?.message).toContain("output collision");
+      expect(uploads()).toBe(1);
+      expectResult(s.path("a.webp"), "a.png", "image/webp");
+    });
+
+    // On case-insensitive file systems a.webp and A.webp are one file.
+    describe.skipIf(OS === "linux")("outputs differing only in case", () => {
+      const setup = setupOnce(async () => {
+        const s = e().sandbox();
+        const { api } = e();
+        const files = [writeImage(s.path("a.png")), writeImage(s.path("A.jpg"))];
+        const holds = [api.hold("a.png"), api.hold("A.jpg")];
+        const run = s.tinify([...files, "--convert=webp"]);
+        // Both in flight together, if the CLI lets them be.
+        await Promise.race([Promise.all(holds.map((h) => h.arrived)), Bun.sleep(3000)]);
+        for (const hold of holds) hold.release();
+        // Fixed: the second is refused before its upload. Today it is refused when its new
+        // file can't be created, because the first result is there by then.
+        const report = checkedRun(await run, {
+          codes: [1],
+          known: /output collision|already exists/,
+        });
+        return {
+          report,
+          uploads: api.uploads().length,
+          // The one file both names lead to.
+          onDisk: markerAt(s.path("a.webp")),
+        };
+      });
+
+      test("a.png and A.jpg with --convert=webp: one is written, the other refused", () => {
+        const v = setup.get();
+        if (!v) return;
+        expect(v.report.results).toHaveLength(1);
+        expect(v.report.failures).toHaveLength(1);
+        // The file holds the result that was reported, not the other one.
+        expect(v.onDisk).toMatchObject({
+          id: v.report.results[0]?.relativePath,
+          gen: 1,
+          type: "image/webp",
+        });
+      });
+
+      knownBug(
+        "outputs are compared as case-sensitive strings",
+        ["darwin", "win32"],
+        "a.png and A.jpg with --convert=webp: the second is refused before its upload",
+        () => {
+          const v = setup.get();
+          if (!v) return;
+          expect(v.uploads).toBe(1);
+          expect(v.report.failures?.[0]?.message).toContain("output collision");
+        },
+      );
+    });
+  });
+
+  describe("--convert", () => {
+    test.each(["jpeg", "webp", "avif", "jxl"] as ImageFormat[])("to %s", async (format) => {
+      const s = e().sandbox();
+      const a = writeImage(s.path("a.png"));
+      const before = readFileSync(a);
+      const out = s.path("out");
+      expect((await s.tinify([a, `--convert=${format}`, `--output=${out}`])).code).toBe(0);
+      // Converted files are named after the format (a.jpeg), as Tinify names media types.
+      expectResult(join(out, `a.${format}`), "a.png", MEDIA_TYPE[format]);
+      expect(readFileSync(a)).toEqual(before);
+    });
+
+    test.each(["--convert=webp", "--convert=best"])(
+      "%s on a WebP replaces it in place",
+      async (flag) => {
+        const s = e().sandbox();
+        const p = writeImage(s.path("p.webp"));
+        const { code, stdout } = await s.tinify([p, flag]);
+        expect(code).toBe(0);
+        expect(parseReport(stdout).results[0]?.outputPath).toBe(p);
+        expectResult(p, "p.webp", "image/webp");
+      },
+    );
+
+    test("best on a PNG takes the extension from the API", async () => {
+      const s = e().sandbox();
+      const a = writeImage(s.path("a.png"));
+      const out = s.path("out");
+      const { code, stdout } = await s.tinify([a, "--convert=best", `--output=${out}`]);
+      expect(code).toBe(0);
+      expect(parseReport(stdout).results[0]?.outputPath).toBe(join(out, "a.webp"));
+      const result = e().api.requests.find((r) => r.path.startsWith("/output/"));
+      expect(result?.json).toMatchObject({ convert: { type: "*/*" } });
+    });
+  });
+
+  describe("--resize", () => {
+    test.each([
+      [["--resize=100x50"], { method: "fit", width: 100, height: 50 }],
+      [["--resize=100x"], { method: "scale", width: 100 }],
+      [["--resize=x50"], { method: "scale", height: 50 }],
+      [["--resize=100x50", "--method=cover"], { method: "cover", width: 100, height: 50 }],
+      [["--resize=100x50", "--method=thumb"], { method: "thumb", width: 100, height: 50 }],
+      [["--resize=100x50", "--convert=webp"], { method: "fit", width: 100, height: 50 }],
+    ] as Array<[string[], { method: string; width?: number; height?: number }]>)(
+      "%p reaches the API as %o",
+      async (flags, resize) => {
+        const s = e().sandbox();
+        const a = writeImage(s.path("a.png"));
+        const out = s.path("out");
+        const { code, stdout } = await s.tinify([a, `--output=${out}`, ...flags]);
+        expect(code).toBe(0);
+        const result = e().api.requests.find((r) => r.path.startsWith("/output/"));
+        expect((result?.json as { resize?: unknown } | undefined)?.resize).toEqual(resize);
+        if (flags.includes("--convert=webp")) {
+          expect(result?.json).toMatchObject({ convert: { type: "image/webp" } });
+        }
+        const [report] = parseReport(stdout).results;
+        expect(markerAt(report!.outputPath!)?.resize).toEqual(resize);
+        expect(report?.output).toMatchObject({
+          width: resize.width ?? 800,
+          height: resize.height ?? 600,
+        });
+      },
+    );
+  });
+
+  describe("--dry-run and output", () => {
+    test("--dry-run lists every planned result, writes nothing, needs no key, sends nothing", async () => {
+      const s = e().sandbox();
+      const a = writeImage(s.path("dir", "a.png"));
+      writeImage(s.path("dir", "sub", "b.jpg"));
+      const before = readFileSync(a);
+      const out = s.path("out");
+      const { code, stdout } = await s.tinify(
+        [s.path("dir"), "--dry-run", "--convert=webp", `--output=${out}`],
+        { TINIFY_API_KEY: undefined },
+      );
+      expect(code).toBe(0);
+      const report = parseReport(stdout);
+      expect(report.dryRun).toBe(true);
+      expect(report.results.map((r) => r.outputPath).toSorted()).toEqual([
+        join(out, "a.webp"),
+        join(out, "sub", "b.webp"),
+      ]);
+      expect(e().api.requests).toHaveLength(0);
+      expect(existsSync(out)).toBe(false);
+      expect(readFileSync(a)).toEqual(before);
+    });
+
+    test("a reader that stops early (tinify … | head) is not an error", async () => {
+      const s = e().sandbox();
+      // A report well past the 64 KiB a pipe holds, so the CLI is still writing when the reader goes.
+      for (let i = 0; i < 1000; i++) writeImage(s.path("many", `${i}.png`), "png", "x", 200);
+      const { code, stderr } = await s.tinify(
+        [s.path("many"), "--dry-run"],
+        {},
+        {
+          closeStdoutEarly: true,
+        },
+      );
+      expect(stderr).toBe("");
+      expect(code).toBe(0);
+    });
+
+    // Bun (1.3.10) loses what is still queued for a pipe when the process exits.
+    test.skipIf(IS_WINDOWS)("a report longer than a pipe holds arrives whole", async () => {
+      const s = e().sandbox();
+      const count = 1000;
+      for (let i = 0; i < count; i++) writeImage(s.path("many", `${i}.png`), "png", "x", 200);
+      const { code, stdout } = await s.tinify(
+        [s.path("many"), "--dry-run"],
+        {},
+        {
+          stdoutTo: "> >(cat)",
+        },
+      );
+      expect(code).toBe(0);
+      expect(Buffer.byteLength(stdout)).toBeGreaterThan(64 * 1024);
+      expect(parseReport(stdout).results).toHaveLength(count);
+    });
+
+    // /dev/full refuses every write with ENOSPC, as a full disk does. Linux only.
+    test.skipIf(!existsSync("/dev/full"))(
+      "a report that can't be written (a full disk) fails the run, and says so",
+      async () => {
+        const s = e().sandbox();
+        const { code, stdout, stderr } = await s.tinify(
+          [writeImage(s.path("a.png")), "--dry-run"],
+          {},
+          { stdoutTo: "> /dev/full" },
+        );
+        expect(code).toBe(1);
+        expect(stdout).toBe("");
+        expect(stderr).toStartWith("tinify: couldn't write the results: ");
+        expect(stderr).toContain("ENOSPC");
+      },
+    );
+
+    test("--json prints the same report", async () => {
+      const s = e().sandbox();
+      const { code, stdout } = await s.tinify([writeImage(s.path("a.png")), "--json"]);
+      expect(code).toBe(0);
+      expect(parseReport(stdout).results).toHaveLength(1);
+    });
+
+    test("--verbose lines go in the report's log", async () => {
+      const s = e().sandbox();
+      const { stdout } = await s.tinify([writeImage(s.path("a.png")), "--verbose"]);
+      const log = parseReport(stdout).log ?? [];
+      expect(log.some((line) => line.startsWith("Uploading a.png"))).toBe(true);
+      expect(log.some((line) => line.startsWith("Completed a.png"))).toBe(true);
+    });
+  });
+});

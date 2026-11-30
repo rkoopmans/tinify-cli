@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { configFile, getApiKey, setApiKey } from "../src/config";
 import { CliError } from "../src/errors";
-import { cleanDir, setEnv, tempDir } from "./helpers";
+import { cleanDir, IS_WINDOWS, setEnv, tempDir } from "./helpers";
 
 let dir: string;
 let restoreEnv: () => void;
@@ -33,6 +33,12 @@ describe("getApiKey", () => {
   test("returns api_key from the config file", async () => {
     writeConfig({ api_key: "file-key-456" });
     expect(await getApiKey(dir)).toBe("file-key-456");
+  });
+
+  test("reads a config file saved with a UTF-8 BOM and CRLF line ends, as Notepad saves it", async () => {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(configFile(dir), '﻿{\r\n  "api_key": "notepad-key"\r\n}\r\n');
+    expect(await getApiKey(dir)).toBe("notepad-key");
   });
 
   test("prefers the env var over the config file", async () => {
@@ -66,13 +72,14 @@ describe("setApiKey", () => {
     expect(await getApiKey(dir)).toBe("second-key");
   });
 
-  test("the key file and its folder are private to the owner", async () => {
+  // Windows has no owner-only mode bits; tests/e2e checks the key is saved there.
+  test.skipIf(IS_WINDOWS)("the key file and its folder are private to the owner", async () => {
     await setApiKey("secret", dir);
     expect(statSync(configFile(dir)).mode & 0o777).toBe(0o600);
     expect(statSync(dir).mode & 0o777).toBe(0o700);
   });
 
-  test("tightens permissions left open by an older version", async () => {
+  test.skipIf(IS_WINDOWS)("tightens permissions left open by an older version", async () => {
     mkdirSync(dir, { recursive: true, mode: 0o755 });
     writeFileSync(configFile(dir), "{}", { mode: 0o644 });
     await setApiKey("secret", dir);

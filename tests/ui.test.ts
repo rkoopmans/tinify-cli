@@ -46,14 +46,15 @@ describe("formatResultLine", () => {
   });
 
   test("converted in a subfolder → keeps the subfolder in the new name", () => {
+    // Relative paths use the OS's separator, as resolveFiles makes them.
     const r = makeResult({
-      relativePath: "sub/photo.png",
+      relativePath: join("sub", "photo.png"),
       path: "/abs/sub/photo.png",
       outputPath: "/out/sub/photo.webp",
       ...sized(4_096, 1_024),
     });
     expect(formatResultLine(r, { output: inPlace })).toBe(
-      "sub/photo.png → sub/photo.webp  4 KB → 1 KB  (75%)",
+      `${join("sub", "photo.png")} → ${join("sub", "photo.webp")}  4 KB → 1 KB  (75%)`,
     );
   });
 

@@ -1,0 +1,95 @@
+/**
+ * Stopping tinify with a signal: SIGINT (Ctrl-C) and SIGTERM (`kill`) during a run, and
+ * while the report waits on a reader that stopped reading. Dry runs, so no key and no
+ * upload. Linux and macOS only: Windows has no signals to send another process.
+ */
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { cleanDir, tempDir } from "../helpers";
+import { BUILDS, endsWithin, parseReport, until } from "./harness";
+import { writeImage } from "./images";
+import { IS_WINDOWS } from "./os";
+import { useE2E } from "./setup";
+
+/** Enough images that a dry run takes most of a second, so a stop lands mid-run. */
+const COUNT = 20_000;
+let many: string;
+
+describe.skipIf(IS_WINDOWS)("stopping", () => {
+  beforeAll(() => {
+    many = tempDir();
+    for (let i = 0; i < COUNT; i++) writeFileSync(join(many, `img${i}.png`), "");
+  });
+  afterAll(() => cleanDir(many));
+
+  describe.each(BUILDS)("%s", (build) => {
+    const e = useE2E(build);
+
+    test.each(["SIGINT", "SIGTERM"] as const)(
+      "%s mid-run: ends killed by it, after writing the whole report",
+      async (signal) => {
+        const s = e().sandbox();
+        // gone.png, given last, is warned about once every image is found: tinify listens
+        // for stops a moment later, and compresses for most of a second after that.
+        const proc = s.start([many, "gone.png", "--dry-run"], {}, { stdoutTo: "> >(cat)" });
+        try {
+          const stderr = proc.stderr.getReader();
+          const decoder = new TextDecoder();
+          let warnings = decoder.decode((await stderr.read()).value);
+          expect(warnings).toContain("not found: gone.png");
+          await Bun.sleep(100);
+          proc.kill(signal);
+
+          expect(await endsWithin(proc, 10_000)).toBe(true);
+          // Killed by the signal, so a shell loop around tinify stops too.
+          expect(proc.signalCode).toBe(signal);
+          const { results, failures = [] } = parseReport(await new Response(proc.stdout).text());
+          expect(results.length + failures.length).toBe(COUNT);
+          expect(failures.at(-1)).toMatchObject({ message: "not processed: interrupted" });
+          for (let chunk = await stderr.read(); !chunk.done; chunk = await stderr.read()) {
+            warnings += decoder.decode(chunk.value);
+          }
+          expect(warnings).toContain("file(s) not processed.");
+        } finally {
+          if (proc.exitCode === null && proc.signalCode === null) proc.kill("SIGKILL");
+        }
+      },
+      30_000,
+    );
+
+    test("a stop while the reader has stopped reading ends tinify at once, by that signal", async () => {
+      const s = e().sandbox();
+      for (let i = 0; i < 2000; i++) writeImage(s.path("images", `img${i}.png`), "png", "x", 200);
+      // Takes the first byte, then stops reading, as `tinify … | less` left on its first
+      // page: the rest of the report can't fit in the pipe.
+      const started = s.path("started");
+      const reader =
+        "exec sh -c 'echo $$ > reader.pid; dd bs=1 count=1 of=started 2>/dev/null; exec sleep 60'" +
+        " > /dev/null 2>&1";
+      const proc = s.start([s.path("images"), "--dry-run"], {}, { stdoutTo: `> >(${reader})` });
+      try {
+        await until(
+          () => existsSync(started) && statSync(started).size === 1,
+          20_000,
+          "the report",
+        );
+        proc.kill("SIGTERM");
+
+        expect(await endsWithin(proc, 5_000)).toBe(true);
+        expect(proc.signalCode).toBe("SIGTERM");
+      } finally {
+        if (proc.exitCode === null && proc.signalCode === null) proc.kill("SIGKILL");
+        const pidFile = s.path("reader.pid");
+        if (existsSync(pidFile)) {
+          try {
+            process.kill(Number(readFileSync(pidFile, "utf-8")), "SIGKILL");
+          } catch {
+            // Already gone.
+          }
+        }
+      }
+    }, 40_000);
+  });
+});

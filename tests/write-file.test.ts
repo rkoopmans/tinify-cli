@@ -7,6 +7,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   statSync,
   symlinkSync,
   writeFileSync,
@@ -23,7 +24,7 @@ import {
   writeInPlace,
   writeNew,
 } from "../src/write-file";
-import { cleanDir, tempDir } from "./helpers";
+import { cleanDir, IS_ROOT, IS_WINDOWS, tempDir } from "./helpers";
 
 const mode = (path: string) => statSync(path).mode & 0o777;
 
@@ -89,7 +90,8 @@ describe("writeFileAtomic", () => {
     expect(readFileSync(path, "utf-8")).toBe("hello");
   });
 
-  test("replaces an existing file, keeping its permissions", async () => {
+  // Windows has no mode bits beyond read-only; tests/e2e covers it there.
+  test.skipIf(IS_WINDOWS)("replaces an existing file, keeping its permissions", async () => {
     const path = join(dir, "img.png");
     writeFileSync(path, "old");
     chmodSync(path, 0o640);
@@ -98,7 +100,7 @@ describe("writeFileAtomic", () => {
     expect(mode(path)).toBe(0o640);
   });
 
-  test("an explicit mode wins over the existing permissions", async () => {
+  test.skipIf(IS_WINDOWS)("an explicit mode wins over the existing permissions", async () => {
     const path = join(dir, "secret.json");
     writeFileSync(path, "old");
     chmodSync(path, 0o644);
@@ -116,7 +118,8 @@ describe("writeFileAtomic", () => {
     expect(readFileSync(target, "utf-8")).toBe("new");
   });
 
-  test.skipIf(process.getuid?.() === 0)(
+  // Windows ignores the read-only flag on folders; tests/e2e denies writes with an ACL there.
+  test.skipIf(IS_ROOT || IS_WINDOWS)(
     "a folder that won't take the temp file is refused, and the file left unchanged",
     async () => {
       const sub = join(dir, "locked");
@@ -127,7 +130,7 @@ describe("writeFileAtomic", () => {
       try {
         const err = await writeFileAtomic(path, "new").catch((e) => e);
         expect(err).toBeInstanceOf(FolderNotWritableError);
-        expect(err.message).toBe(`the folder ${sub} is not writable (EACCES)`);
+        expect(err.message).toBe(`the folder ${realpathSync(sub)} is not writable (EACCES)`);
         expect(readFileSync(path, "utf-8")).toBe("old");
       } finally {
         chmodSync(sub, 0o755);
@@ -135,7 +138,7 @@ describe("writeFileAtomic", () => {
     },
   );
 
-  test.skipIf(process.getuid?.() === 0)(
+  test.skipIf(IS_ROOT)(
     "a write-protected file is refused and left unchanged, as a plain write would",
     async () => {
       const path = join(dir, "img.png");
@@ -144,7 +147,8 @@ describe("writeFileAtomic", () => {
 
       const err = await writeFileAtomic(path, "new").catch((e) => e);
 
-      expect(err.code).toBe("EACCES");
+      // Windows refuses a read-only file with EPERM.
+      expect(err.code).toBe(IS_WINDOWS ? "EPERM" : "EACCES");
       expect(readFileSync(path, "utf-8")).toBe("old");
       expect(mode(path)).toBe(0o444);
       expect(readdirSync(dir)).toEqual(["img.png"]);
@@ -463,17 +467,21 @@ describe("writeAll", () => {
     expect(pipe.text()).toBe("res");
   });
 
-  test("a reader that went away (EPIPE) stops the writing quietly", async () => {
-    const write = spyOn(fs, "writeSync").mockImplementation(() => {
-      throw Object.assign(new Error("EPIPE: broken pipe"), { code: "EPIPE" });
-    });
-    try {
-      await expect(writeAll(1, "lost\n")).resolves.toBeUndefined();
-      expect(write).toHaveBeenCalledTimes(1);
-    } finally {
-      write.mockRestore();
-    }
-  });
+  // EOF is how libuv reports a closed pipe on Windows (ERROR_BROKEN_PIPE).
+  test.each(["EPIPE", "EOF"])(
+    "a reader that went away (%s) stops the writing quietly",
+    async (code) => {
+      const write = spyOn(fs, "writeSync").mockImplementation(() => {
+        throw Object.assign(new Error(`${code}: broken pipe`), { code });
+      });
+      try {
+        await expect(writeAll(1, "lost\n")).resolves.toBeUndefined();
+        expect(write).toHaveBeenCalledTimes(1);
+      } finally {
+        write.mockRestore();
+      }
+    },
+  );
 
   test("any other error, such as a full disk after a partial write, rejects", async () => {
     let calls = 0;

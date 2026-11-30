@@ -21,7 +21,8 @@ export async function getApiKey(dir = configDir()): Promise<string> {
 
   try {
     const raw = await readFile(configFile(dir), "utf-8");
-    const config = JSON.parse(raw);
+    // Editors such as Notepad on Windows may save it with a byte-order mark, which JSON.parse rejects.
+    const config = JSON.parse(raw.replace(/^﻿/, ""));
     if (config.api_key) return config.api_key;
   } catch {}
 

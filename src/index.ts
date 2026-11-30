@@ -6,6 +6,7 @@ import tinify from "tinify";
 import pkg from "../package.json";
 import { type CompressOptions, type CompressSummary, compressFiles } from "./compress";
 import { getApiKey, setApiKey } from "./config";
+import { setApiEndpoint } from "./endpoint";
 import { CliError } from "./errors";
 import { resolveFiles } from "./files";
 import { CONVERT_FORMATS, CONVERT_HELP, isConvertFormat } from "./formats";
@@ -220,6 +221,7 @@ export function listenForStops(controller: AbortController): {
 
 /** Runs the CLI and returns its exit code. User errors are thrown as CliError. */
 export async function run(argv: string[], deps: Deps = defaultDeps): Promise<number> {
+  setApiEndpoint(process.env.TINIFY_API_ENDPOINT);
   const args = parseArgs(argv);
 
   if (args.version || args.command === "version") {

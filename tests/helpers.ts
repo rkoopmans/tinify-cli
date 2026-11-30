@@ -113,8 +113,11 @@ export function silenceConsole() {
   };
 }
 
-export function tempDir(): string {
-  return mkdtempSync(join(tmpdir(), "tinify-cli-test-"));
+export const IS_WINDOWS = process.platform === "win32";
+export const IS_ROOT = process.getuid?.() === 0;
+
+export function tempDir(prefix = "tinify-cli-test-"): string {
+  return mkdtempSync(join(tmpdir(), prefix));
 }
 
 export function cleanDir(dir: string) {

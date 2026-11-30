@@ -41,11 +41,13 @@ describe("resolveOutputPath", () => {
   const photo = file("/abs/in/sub/photo.png", "sub/photo.png");
 
   test("in place, no conversion → the input itself", () => {
-    expect(resolveOutputPath(photo, { kind: "in-place" })).toBe("/abs/in/sub/photo.png");
+    expect(resolveOutputPath(photo, { kind: "in-place" })).toBe(join("/abs/in/sub", "photo.png"));
   });
 
   test("in place, converted → sibling with the new extension", () => {
-    expect(resolveOutputPath(photo, { kind: "in-place" }, "webp")).toBe("/abs/in/sub/photo.webp");
+    expect(resolveOutputPath(photo, { kind: "in-place" }, "webp")).toBe(
+      join("/abs/in/sub", "photo.webp"),
+    );
   });
 
   test("output dir keeps the relative folder structure", () => {
@@ -90,7 +92,8 @@ describe("OutputClaims", () => {
     const claims = new OutputClaims();
     claims.claim("out/logo.png", a);
     expect(() => claims.claim("out/logo.png", b)).toThrow(OutputCollisionError);
-    expect(() => claims.claim("out/logo.png", b)).toThrow("abs/a/logo.png");
+    // The first input is named relative to the working folder, with the OS's separator.
+    expect(() => claims.claim("out/logo.png", b)).toThrow(join("abs", "a", "logo.png"));
   });
 
   test("local paths are compared after resolving", () => {

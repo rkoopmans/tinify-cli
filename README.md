@@ -8,7 +8,7 @@ Supports `.png`, `.jpg`, `.jpeg`, `.webp`, `.avif` and `.jxl`.
 
 ### With npm
 
-You need Node 20.12 or later:
+You need Node 20.12 or later. This works on Windows too:
 
 ```bash
 npm install -g @tinify/cli
@@ -16,10 +16,11 @@ npm install -g @tinify/cli
 
 ### Download the binary
 
-The binaries run on macOS and Linux, on arm64 (Apple Silicon) and x64. Each
-[release](https://github.com/tinify/tinify-cli/releases) has a binary for every platform:
-`tinify-darwin-arm64` (Apple Silicon Macs), `tinify-darwin-x64` (Intel Macs),
-`tinify-linux-arm64` and `tinify-linux-x64`, and `SHA256SUMS` to check them against.
+The binaries run on macOS and Linux, on arm64 (Apple Silicon) and x64, and on Windows x64.
+Each [release](https://github.com/tinify/tinify-cli/releases) has a binary for every
+platform: `tinify-darwin-arm64` (Apple Silicon Macs), `tinify-darwin-x64` (Intel Macs),
+`tinify-linux-arm64`, `tinify-linux-x64` and `tinify-windows-x64.exe`, and `SHA256SUMS` to
+check them against.
 
 ```bash
 curl -fsSL -o tinify https://github.com/tinify/tinify-cli/releases/latest/download/tinify-darwin-arm64
@@ -30,6 +31,19 @@ sudo mv tinify /usr/local/bin/tinify
 On macOS, download it with `curl` as above: the binaries aren't notarized, so macOS refuses
 to run one downloaded in a browser. `xattr -d com.apple.quarantine tinify` lifts that.
 
+On Windows, in PowerShell, download it into a folder of its own and add that folder to
+your `PATH`:
+
+```powershell
+$dir = "$env:LOCALAPPDATA\Programs\tinify"
+New-Item -ItemType Directory -Force $dir | Out-Null
+Invoke-WebRequest https://github.com/tinify/tinify-cli/releases/latest/download/tinify-windows-x64.exe -OutFile "$dir\tinify.exe"
+[Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$dir", "User")
+```
+
+Then open a new terminal and run `tinify --version`. The binary isn't signed, so Windows
+SmartScreen may warn the first time you run it.
+
 ### Build from source
 
 You need [Bun](https://bun.sh) installed. If you don't have it:
@@ -38,7 +52,8 @@ You need [Bun](https://bun.sh) installed. If you don't have it:
 curl -fsSL https://bun.sh/install | bash
 ```
 
-Then build and install `tinify`:
+Then build and install `tinify` (on Windows, `make build` gives `dist\tinify.exe`; move it
+to a folder on your `PATH`):
 
 ```bash
 git clone https://github.com/tinify/tinify-cli.git
@@ -73,7 +88,8 @@ Save it once:
 tinify config --key=YOUR_KEY
 ```
 
-This writes `~/.config/tinify/config.json`, readable only by you. You only do it once.
+This writes `~/.config/tinify/config.json` (on Windows,
+`%USERPROFILE%\.config\tinify\config.json`), readable only by you. You only do it once.
 
 Every run checks the key with Tinify before it uploads anything. A wrong key fails straight away, and the check doesn't count as a compression.
 
@@ -269,14 +285,14 @@ TINIFY_API_KEY=... tinify ./images --output=./out
 
 ```bash
 bun install
-bun test              # unit tests, and integration tests that build and run the CLI
-bun run test:live     # the npm package against the real API (needs TINIFY_KEY)
+bun test              # unit tests, and e2e tests that build and run the CLI against a fake API
+bun run test:integration  # the npm package against the real API (needs TINIFY_KEY)
 bun run typecheck     # tsc --noEmit
 bun run lint          # oxlint
 bun run format        # oxfmt (format:check to verify only)
 make check            # all of the above, as CI runs them
 make build            # binary at dist/tinify
-make release          # macOS + Linux binaries and SHA256SUMS; run on macOS (needs codesign)
+make release          # macOS, Linux and Windows binaries and SHA256SUMS; run on macOS (needs codesign)
 make npm              # npm package: dist/tinify.mjs for Node, and its tarball in dist/npm
 ```
 
@@ -285,17 +301,25 @@ can't use Bun-only APIs (`Bun.*`, `bun:*` imports). Tests can use Bun's APIs. It
 dependencies aren't in that file: npm installs them, from `dependencies` in
 `package.json`. The binaries have them built in.
 
-The integration tests (`tests/cli.test.ts`) run `make build` and `make npm`, install the
-npm package from its tarball into a temp folder, and run it on Node: every command, error
-and dry run, with no API calls. The Bun binary only has to show that it runs. They need
-`make`, Node 20.12 or later, npm and access to the npm registry (for the package's
-dependencies), and they leave their builds in `dist/`.
+The e2e tests (`tests/e2e/`) run `make build` and `make npm`, install the npm package from
+its tarball into `dist/e2e npm/`, and run both the package (on Node) and the Bun binary as
+a user would: every command, error and dry run, and real compressing, converting and
+resizing, with folder trees that differ per OS. CI runs them on Linux, macOS and Windows.
+They need `make`, Node 20.12 or later, npm and access to the npm registry (for the
+package's dependencies), and they leave their builds in `dist/`.
 
-The live tests (`tests/live.e2e.ts`) run the npm package against the real Tinify API:
-compressing, converting, a wrong key, an unusable `--output` and an S3 store that Tinify
-refuses. Put a key in `.env` as `TINIFY_KEY=...` (Bun reads it; git ignores it). A run
-spends about 4 compressions, so `bun test` leaves them out. CI runs them on every push to
-`main`, with the key from the `TINIFY_KEY` repository secret.
+They don't call the Tinify API. They start a fake one on `127.0.0.1` and point the CLI at
+it with the `TINIFY_API_ENDPOINT` environment variable. The fake serves HTTPS with a
+test-only certificate (`tests/e2e/fixtures/`), which the CLI trusts because the tests pass
+it in `NODE_EXTRA_CA_CERTS`. `TINIFY_API_ENDPOINT` must be an `https://` URL; it's meant
+for tests, not for users.
+
+The integration tests (`tests/integration.ts`) run the npm package against the real Tinify
+API: compressing, converting, resizing, a wrong key, an unusable `--output` and an S3 store
+that Tinify refuses. Put a key in `.env` as `TINIFY_KEY=...` (Bun reads it; git ignores
+it). A run spends about 8 compressions (a resize or a conversion is billed as one more), so
+`bun test` leaves them out. CI runs them on every push to `main`, with the key from the
+`TINIFY_KEY` repository secret.
 
 ### Releasing
 
