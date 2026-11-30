@@ -44,6 +44,9 @@ export function formatResultLine(r: CompressResult, options: LineOptions): strin
     const dest = r.outputPath === null ? " → (format chosen by Tinify)" : arrow(renamedTo(r));
     return `${name}${dest}  ${formatBytes(r.input.size)}`;
   }
+  if (r.unchanged) {
+    return `${name}  ${formatBytes(r.input.size)}  (already as small as Tinify makes it)`;
+  }
   const sizes =
     r.output.size === null
       ? formatBytes(r.input.size)

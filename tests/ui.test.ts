@@ -60,6 +60,13 @@ describe("formatResultLine", () => {
     expect(formatResultLine(r, { output: inPlace })).toBe("photo.png  8 KB → 3 KB  (63%)");
   });
 
+  test("unchanged → 'already as small as Tinify makes it'", () => {
+    const r = makeResult({ unchanged: true, output: { ...sized(10_000, 10_000).output } });
+    expect(formatResultLine(r, { output: inPlace })).toBe(
+      "photo.png  10 KB  (already as small as Tinify makes it)",
+    );
+  });
+
   test("S3 → destination URL, no sizes", () => {
     const r = makeResult({ outputPath: "s3://bucket/photo.png", output: NO_OUTPUT });
     expect(formatResultLine(r, { output: toS3 })).toBe("photo.png → s3://bucket/photo.png");

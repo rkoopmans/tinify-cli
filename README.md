@@ -97,6 +97,8 @@ tinify photo.png
 
 Closing the terminal stops tinify the same way, even under `nohup`; to keep a long run going after you close the terminal, run it in `tmux`, `screen` or with `setsid`.
 
+If Tinify can't make an image any smaller, it's left as it is; the compression still counts toward your usage.
+
 ### Several images
 
 ```bash

@@ -1,5 +1,5 @@
 import { constants, type Stats } from "node:fs";
-import { access, mkdir, stat } from "node:fs/promises";
+import { access, mkdir, readFile, stat } from "node:fs/promises";
 import { dirname } from "node:path";
 
 import tinify from "tinify";
@@ -48,6 +48,8 @@ export interface CompressResult {
   /** Null only in a dry run with --convert=best, where the API picks the extension. */
   outputPath: string | null;
   relativePath: string;
+  /** Tinify couldn't make the image smaller, so the original was kept as it is. */
+  unchanged?: true;
 }
 
 export interface FileFailure {
@@ -295,6 +297,24 @@ async function compressFile(
   // Once the write starts, nothing but the write is left, and an interrupted run waits
   // for it: no image is left half-written. Before that, an interruption drops the result.
   if (options.signal?.aborted) throw new InterruptedError();
+  const unchanged = !options.convert && !options.resize && (size ?? data.length) >= input.size;
+  if (unchanged) {
+    // Not smaller: the original stays. In place that means writing nothing; elsewhere
+    // the new file is a copy of the original.
+    if (destination === "new") {
+      job.writing = true;
+      await writeNew(outputPath, await readFile(filePath));
+    }
+    ui.verbose(`Completed ${relativePath} in ${Math.round(performance.now() - t0)}ms`);
+    return {
+      input,
+      output: { size: input.size, type: input.type, width: width ?? null, height: height ?? null },
+      path: filePath,
+      outputPath,
+      relativePath,
+      unchanged: true,
+    };
+  }
   job.writing = true;
   await (destination === "in-place" ? writeInPlace : writeNew)(outputPath, data);
 

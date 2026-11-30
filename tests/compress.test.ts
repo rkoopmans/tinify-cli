@@ -367,6 +367,81 @@ describe("writing the result", () => {
   );
 });
 
+/** The API's result is larger than the 1000-byte inputs. */
+function larger() {
+  t.result.toBuffer.mockImplementation(async () => new Uint8Array(1200).fill(7));
+  t.result.size.mockImplementation(async () => 1200);
+}
+
+describe("a result that isn't smaller", () => {
+  test("in place: nothing is written; bytes, inode and mtime unchanged", async () => {
+    const photo = imageFile(dir, "photo.png", 1000);
+    const before = statSync(photo.filePath);
+    larger();
+    const { results, failures } = await compressFiles([photo], opts());
+    expect(failures).toEqual([]);
+    expect(readFileSync(photo.filePath)).toEqual(Buffer.alloc(1000));
+    expect(statSync(photo.filePath).ino).toBe(before.ino);
+    expect(statSync(photo.filePath).mtimeMs).toBe(before.mtimeMs);
+    expect(results[0]).toMatchObject({
+      unchanged: true,
+      output: { size: 1000, type: "image/png", width: 800, height: 600 },
+    });
+  });
+
+  test("the same size is not written either", async () => {
+    const photo = imageFile(dir, "photo.png", 1000);
+    const before = statSync(photo.filePath);
+    t.result.toBuffer.mockImplementation(async () => new Uint8Array(1000).fill(7));
+    t.result.size.mockImplementation(async () => 1000);
+    const { results } = await compressFiles([photo], opts());
+    expect(readFileSync(photo.filePath)).toEqual(Buffer.alloc(1000));
+    expect(statSync(photo.filePath).mtimeMs).toBe(before.mtimeMs);
+    expect(results[0]).toMatchObject({ unchanged: true });
+  });
+
+  test("--output: a copy of the original goes there", async () => {
+    const photo = imageFile(dir, "photo.png", 1000);
+    writeFileSync(photo.filePath, Buffer.alloc(1000, 3));
+    larger();
+    const out = join(dir, "out");
+    const { results, failures } = await compressFiles([photo], opts({ output: out }));
+    expect(failures).toEqual([]);
+    expect(readFileSync(join(out, "photo.png"))).toEqual(Buffer.alloc(1000, 3));
+    expect(results[0]).toMatchObject({
+      unchanged: true,
+      outputPath: join(out, "photo.png"),
+      output: { size: 1000, type: "image/png" },
+    });
+  });
+
+  test("--output naming the input's own folder: nothing written, reported unchanged", async () => {
+    const photo = imageFile(dir, "photo.png", 1000);
+    const before = statSync(photo.filePath);
+    larger();
+    const { results, failures } = await compressFiles([photo], opts({ output: dir }));
+    expect(failures).toEqual([]);
+    expect(readFileSync(photo.filePath)).toEqual(Buffer.alloc(1000));
+    expect(statSync(photo.filePath).mtimeMs).toBe(before.mtimeMs);
+    expect(results[0]).toMatchObject({ unchanged: true });
+  });
+
+  test("--convert or --resize: the result is written even when larger", async () => {
+    larger();
+    const a = imageFile(dir, "a.png", 1000);
+    const b = imageFile(dir, "b.png", 1000);
+    const { results } = await compressFiles([a], opts({ convert: "webp" }));
+    expect(readFileSync(join(dir, "a.webp")).length).toBe(1200);
+    expect(results[0]!.unchanged).toBeUndefined();
+    const resized = await compressFiles(
+      [b],
+      opts({ resize: { method: "fit", width: 100, height: 100 } }),
+    );
+    expect(readFileSync(b.filePath).length).toBe(1200);
+    expect(resized.results[0]!.unchanged).toBeUndefined();
+  });
+});
+
 describe("dry run", () => {
   test("no API calls and no folders created", async () => {
     const out = join(dir, "not-yet");
