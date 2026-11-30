@@ -1,5 +1,5 @@
 import { readdir, realpath, stat } from "node:fs/promises";
-import { basename, join, relative, resolve } from "node:path";
+import { basename, join, relative, resolve, sep } from "node:path";
 
 import { CliError } from "./errors";
 import { isSupportedImage } from "./formats";
@@ -65,10 +65,12 @@ async function walkDir(
   }
 }
 
+const depth = (relativePath: string) => relativePath.split(sep).length;
+
 /**
  * Expands the command-line inputs into image files. A file named twice, or
  * reached through overlapping inputs (`dir dir/sub`), is listed once, by its real
- * path — the first time it is reached — so it is never uploaded (and billed) twice.
+ * path, under the path from the outermost folder that reaches it — so it is never uploaded (and billed) twice.
  */
 export async function resolveFiles(
   inputs: string[],
@@ -80,7 +82,10 @@ export async function resolveFiles(
     : undefined;
   const files = new Map<string, ResolvedFile>();
   const add = (filePath: string, real: string, relativePath: string) => {
-    if (!files.has(real)) files.set(real, { filePath, relativePath });
+    const listed = files.get(real);
+    if (!listed || depth(relativePath) > depth(listed.relativePath)) {
+      files.set(real, { filePath, relativePath });
+    }
   };
 
   for (const input of inputs) {

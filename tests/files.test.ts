@@ -70,13 +70,29 @@ describe("resolveFiles", () => {
     expect(await resolveFiles([f, f, join(dir, ".", "a.png")], warn)).toHaveLength(1);
   });
 
-  test("overlapping inputs list each file once, as first reached", async () => {
+  test("overlapping inputs list each file once, from the outermost folder", async () => {
     touchFile(dir, "top.png");
     const inner = touchFile(dir, "sub/inner.png");
 
     const files = await resolveFiles([dir, join(dir, "sub"), inner], warn);
     expect(files).toHaveLength(2);
     expect(files.find((f) => f.filePath === inner)?.relativePath).toBe(join("sub", "inner.png"));
+  });
+
+  test("a subfolder named before its folder: the folder's path wins, first position kept", async () => {
+    const logo = touchFile(dir, "images/icons/logo.png");
+    const top = touchFile(dir, "images/top.png");
+    const files = await resolveFiles([join(dir, "images", "icons"), join(dir, "images")], warn);
+    expect(files).toEqual([
+      { filePath: logo, relativePath: join("icons", "logo.png") },
+      { filePath: top, relativePath: "top.png" },
+    ]);
+  });
+
+  test("a file named directly and reached through its folder takes the folder's path", async () => {
+    const logo = touchFile(dir, "images/icons/logo.png");
+    const files = await resolveFiles([logo, join(dir, "images")], warn);
+    expect(files).toEqual([{ filePath: logo, relativePath: join("icons", "logo.png") }]);
   });
 
   test("a folder and a symlink to it list each image once, as first reached", async () => {

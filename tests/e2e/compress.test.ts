@@ -146,6 +146,37 @@ describe.each(BUILDS)("%s", (build) => {
   });
 
   describe("--output", () => {
+    test("a subfolder named before its folder keeps its place under --output", async () => {
+      const s = e().sandbox();
+      writeImage(s.path("images", "icons", "logo.png"), "png", "icons/logo.png");
+      writeImage(s.path("images", "logo.png"), "png", "logo.png");
+      const out = s.path("out");
+      const { code } = await s.tinify([
+        s.path("images", "icons"),
+        s.path("images"),
+        `--output=${out}`,
+      ]);
+      expect(code).toBe(0);
+      expectResult(join(out, "icons", "logo.png"), "icons/logo.png", "image/png");
+      expectResult(join(out, "logo.png"), "logo.png", "image/png");
+    });
+
+    test("... and its key under an S3 folder", async () => {
+      const s = e().sandbox();
+      writeImage(s.path("images", "icons", "logo.png"));
+      writeImage(s.path("images", "logo.png"));
+      const { code, stdout } = await s.tinify(
+        [s.path("images", "icons"), s.path("images"), "--output=s3://bucket/x/", "--dry-run"],
+        { AWS_ACCESS_KEY_ID: "AKIDEXAMPLE", AWS_SECRET_ACCESS_KEY: "secret" },
+      );
+      expect(code).toBe(0);
+      expect(
+        parseReport(stdout)
+          .results.map((r) => r.outputPath)
+          .toSorted(),
+      ).toEqual(["s3://bucket/x/icons/logo.png", "s3://bucket/x/logo.png"]);
+    });
+
     test("mirrors subfolders and creates missing folders", async () => {
       const s = e().sandbox();
       const a = writeImage(s.path("dir", "a.png"));
