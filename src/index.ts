@@ -1,5 +1,3 @@
-#!/usr/bin/env node
-
 import { parseArgs as parseArgv } from "node:util";
 
 import tinify from "tinify";

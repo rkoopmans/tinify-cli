@@ -22,8 +22,9 @@ release: clean
 
 # The npm package: the CLI bundled into one JavaScript file for Node, and its tarball.
 # Its dependencies are bundled in, which is why package.json lists them as devDependencies.
+# The banner is the shebang that lets npm run it as the `tinify` command.
 npm:
-	bun build --target=node $(SRC) --outfile $(DIST)/$(NAME).mjs
+	bun build --target=node --banner="#!/usr/bin/env node" $(SRC) --outfile $(DIST)/$(NAME).mjs
 	mkdir -p $(DIST)/npm
 	npm pack --pack-destination $(DIST)/npm
 
