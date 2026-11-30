@@ -129,6 +129,11 @@ export interface RunOptions {
    * are the CLI's. Needs bash: Linux and macOS only.
    */
   stdoutTo?: string;
+  /**
+   * `ulimit -f` for the CLI: the largest file it may write, in KiB. A write past it fails
+   * with EFBIG. Needs bash: Linux and macOS only.
+   */
+  fileSizeLimitKiB?: number;
 }
 
 /** All of `stream`, or with `closeEarly`, its first chunk, after which it is closed. */
@@ -175,12 +180,17 @@ function childEnv(home: string, extra: Record<string, string | undefined>): Reco
 export function startCli(
   command: string,
   args: readonly string[],
-  { cwd, home, env = {}, stdoutTo }: RunOptions,
+  { cwd, home, env = {}, stdoutTo, fileSizeLimitKiB }: RunOptions,
 ): Bun.Subprocess<"ignore", "pipe", "pipe"> {
   let line = commandLine(command, args);
-  if (stdoutTo !== undefined) {
-    if (IS_WINDOWS) throw new Error("stdoutTo needs bash: Linux and macOS only");
-    line = { cmd: ["bash", "-c", `exec "$@" ${stdoutTo}`, "bash", command, ...args] };
+  if (stdoutTo !== undefined || fileSizeLimitKiB !== undefined) {
+    if (IS_WINDOWS)
+      throw new Error("stdoutTo and fileSizeLimitKiB need bash: Linux and macOS only");
+    const script = [
+      fileSizeLimitKiB !== undefined ? `ulimit -f ${fileSizeLimitKiB}; ` : "",
+      `exec "$@" ${stdoutTo ?? ""}`,
+    ].join("");
+    line = { cmd: ["bash", "-c", script, "bash", command, ...args] };
   }
   return Bun.spawn(line.cmd, {
     cwd,

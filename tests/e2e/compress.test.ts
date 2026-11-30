@@ -628,4 +628,34 @@ describe.each(BUILDS)("%s", (build) => {
       expect(markerAt(p)).toMatchObject({ gen: 1 });
     });
   });
+
+  describe.skipIf(IS_WINDOWS)("a write that fails partway", () => {
+    // Results are half the upload: big.png's 32 KiB result passes the 8 KiB limit, small.png's 2 KiB doesn't.
+    test("in place: that image says it may be damaged; the others are done", async () => {
+      const s = e().sandbox();
+      const big = writeImage(s.path("big.png"), "png", "big.png", 64 * 1024);
+      const small = writeImage(s.path("small.png"), "png", "small.png", 4096);
+      const { code, stdout } = await s.tinify([big, small], {}, { fileSizeLimitKiB: 8 });
+      expect(code).toBe(1);
+      const { results, failures = [] } = parseReport(stdout);
+      expect(failures.map((f) => f.path)).toEqual(["big.png"]);
+      expect(failures[0]!.message).toContain("may be damaged");
+      expect(failures[0]!.message).toContain("EFBIG");
+      expect(results.map((r) => r.relativePath)).toEqual(["small.png"]);
+    });
+
+    test("--output: the partial new file is removed", async () => {
+      const s = e().sandbox();
+      const big = writeImage(s.path("big.png"), "png", "big.png", 64 * 1024);
+      const out = s.path("out");
+      const { code, stdout } = await s.tinify(
+        [big, `--output=${out}`],
+        {},
+        { fileSizeLimitKiB: 8 },
+      );
+      expect(code).toBe(1);
+      expect(parseReport(stdout).failures?.[0]?.message).toContain("EFBIG");
+      expect(existsSync(join(out, "big.png"))).toBe(false);
+    });
+  });
 });

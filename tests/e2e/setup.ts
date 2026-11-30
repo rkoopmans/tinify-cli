@@ -23,13 +23,13 @@ export interface Sandbox {
   tinify(
     args: readonly string[],
     env?: Record<string, string | undefined>,
-    run?: Pick<RunOptions, "closeStdoutEarly" | "stdoutTo">,
+    run?: Pick<RunOptions, "closeStdoutEarly" | "stdoutTo" | "fileSizeLimitKiB">,
   ): Promise<CliResult>;
   /** Like tinify, but returns the running process at once. */
   start(
     args: readonly string[],
     env?: Record<string, string | undefined>,
-    run?: Pick<RunOptions, "stdoutTo">,
+    run?: Pick<RunOptions, "stdoutTo" | "fileSizeLimitKiB">,
   ): Bun.Subprocess<"ignore", "pipe", "pipe">;
 }
 
