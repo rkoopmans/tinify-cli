@@ -4,6 +4,12 @@ NAME := tinify
 SRC := src/index.ts
 DIST := dist
 
+# On Windows, Git Bash rewrites arguments that look like POSIX paths before running a
+# Windows program: the npm bundle's shebang `#!/usr/bin/env node` would become
+# `#!C:/Program Files/Git/usr/bin/env node`, which npm's .cmd shim can't run. Turn that off.
+export MSYS_NO_PATHCONV := 1
+export MSYS2_ARG_CONV_EXCL := *
+
 build:
 	bun build --compile $(SRC) --outfile $(DIST)/$(NAME)
 
