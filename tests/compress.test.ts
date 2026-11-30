@@ -635,7 +635,7 @@ describe("dry run", () => {
     expect(failures.map((f) => f.path)).toEqual(["sub/a.png"]);
     // Linux and macOS refuse the path itself (ENOTDIR); Windows calls it missing, and then
     // its folder is found to be a file.
-    expect(failures[0]!.message).toMatch(/ENOTDIR|sub is not a folder/);
+    expect(failures[0]!.message).toContain(IS_WINDOWS ? "sub is not a folder" : "ENOTDIR");
   });
 });
 
