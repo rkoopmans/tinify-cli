@@ -75,7 +75,7 @@ describe("writeFileAtomic", () => {
   });
 
   test.skipIf(otherGroup === undefined)(
-    "if the owner or group can't be kept, the original is left untouched",
+    "if the owner and group can't be kept, the file is written anyway, with a warning",
     async () => {
       const path = join(dir, "img.png");
       writeFileSync(path, "old");
@@ -85,16 +85,52 @@ describe("writeFileAtomic", () => {
           Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" }),
         ),
       );
+      const warnings: string[] = [];
       try {
-        const err = await writeFileAtomic(path, "new").catch((e) => e);
-        expect(err.message).toContain("owner and group");
-        expect(err.code).toBe("EPERM");
+        await writeFileAtomic(path, "new", { warn: (message) => warnings.push(message) });
       } finally {
         chown.mockRestore();
       }
-      expect(readFileSync(path, "utf-8")).toBe("old");
-      expect(statSync(path).gid).toBe(otherGroup!);
+      expect(readFileSync(path, "utf-8")).toBe("new");
+      expect(statSync(path).gid).toBe(process.getegid!());
+      expect(warnings).toEqual([
+        `couldn't keep the owner and group of ${path} (EPERM): it now belongs to ` +
+          `${process.getuid!()}:${process.getegid!()} instead of ${process.getuid!()}:${otherGroup}`,
+      ]);
       expect(readdirSync(dir)).toEqual(["img.png"]);
+    },
+  );
+
+  test.skipIf(otherGroup === undefined)(
+    "if only the owner can't be kept, the group still is",
+    async () => {
+      const path = join(dir, "img.png");
+      writeFileSync(path, "old");
+      chownSync(path, process.getuid!(), otherGroup!);
+      // As for a file of another user: only root may give the file to them.
+      const realChown = fsp.chown;
+      const chown = spyOn(fsp, "chown").mockImplementation((file, uid, gid) =>
+        uid === process.getuid!()
+          ? realChown(file, uid, gid)
+          : Promise.reject(Object.assign(new Error("EPERM"), { code: "EPERM" })),
+      );
+      // The file seems to belong to user 12345.
+      const original = Object.assign(statSync(path), { uid: 12345 });
+      const stat = spyOn(fsp, "stat");
+      stat.mockImplementationOnce((async () => original) as unknown as typeof fsp.stat);
+      const warnings: string[] = [];
+      try {
+        await writeFileAtomic(path, "new", { warn: (message) => warnings.push(message) });
+      } finally {
+        chown.mockRestore();
+        stat.mockRestore();
+      }
+      expect(readFileSync(path, "utf-8")).toBe("new");
+      expect(statSync(path).gid).toBe(otherGroup!);
+      expect(warnings).toEqual([
+        `couldn't keep the owner and group of ${path} (EPERM): it now belongs to ` +
+          `${process.getuid!()}:${otherGroup} instead of 12345:${otherGroup}`,
+      ]);
     },
   );
 

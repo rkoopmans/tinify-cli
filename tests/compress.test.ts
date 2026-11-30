@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { chmodSync, chownSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import * as fsp from "node:fs/promises";
 import { basename, join } from "node:path";
 
 import { imageFile, makeTinifyMock, mockUI, setEnv, cleanDir, tempDir } from "./helpers";
@@ -131,6 +132,32 @@ describe("output collisions", () => {
     expect(t.result.toBuffer).toHaveBeenCalledTimes(1);
   });
 });
+
+/** A group this user is in besides the one new files get, to give a file another group. */
+const otherGroup = process.getgroups?.().find((g) => g !== process.getegid?.());
+
+test.skipIf(otherGroup === undefined)(
+  "an owner and group that can't be kept are a warning: the result is still written",
+  async () => {
+    const photo = imageFile(dir, "photo.png", 5000);
+    chownSync(photo.filePath, process.getuid!(), otherGroup!);
+    const chown = spyOn(fsp, "chown").mockImplementation(() =>
+      Promise.reject(Object.assign(new Error("EPERM"), { code: "EPERM" })),
+    );
+    try {
+      const { failures } = await compressFiles([photo], opts());
+      expect(failures).toEqual([]);
+    } finally {
+      chown.mockRestore();
+    }
+    expect(readFileSync(photo.filePath).length).toBe(1000);
+    expect(ui.warn).toHaveBeenCalledWith(
+      expect.stringMatching(
+        /^tinify: photo\.png: couldn't keep the owner and group of .*photo\.png \(EPERM\)/,
+      ),
+    );
+  },
+);
 
 describe("dry run", () => {
   test("no API calls and no folders created", async () => {

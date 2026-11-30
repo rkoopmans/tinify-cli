@@ -93,7 +93,7 @@ It lists each file and where its result would be written.
 tinify photo.png
 ```
 
-**This overwrites `photo.png` in place.** Keep a copy if you need the original. The result is written to a temporary file first and then moved over the original, so an interrupted run never leaves a half-written image.
+**This overwrites `photo.png` in place.** Keep a copy if you need the original. The result is written to a temporary file first and then moved over the original, so an interrupted run never leaves a half-written image. The new file keeps the original's permissions, owner and group. Only root can give a file to another user, so for someone else's file you get a warning saying who owns it now.
 
 ### Several images
 

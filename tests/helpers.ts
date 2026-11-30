@@ -141,6 +141,7 @@ export function mockUI(): UI {
     onFileError: mock(() => {}),
     finish: mock(() => {}),
     error: mock(() => {}),
+    warn: mock(() => {}),
     verbose: mock(() => {}),
   };
 }

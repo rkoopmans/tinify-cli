@@ -14,6 +14,8 @@ export interface UI {
   onFileError(filePath: string, error: Error): void;
   finish(summary: CompressSummary, options: SummaryOptions): void;
   error(message: string): void;
+  /** Something the user should know about a file that was still processed. */
+  warn(message: string): void;
   verbose(message: string): void;
 }
 
@@ -85,6 +87,9 @@ function createJsonUI(isVerbose: boolean): UI {
     error(message) {
       console.error(message);
     },
+    warn(message) {
+      console.error(message);
+    },
     verbose(message) {
       if (isVerbose) log.push(message);
     },
@@ -132,6 +137,9 @@ function createTuiUI(showProgress: boolean, isVerbose: boolean): UI {
     },
     error(message) {
       clack.log.error(message);
+    },
+    warn(message) {
+      clack.log.warn(message);
     },
     verbose(message) {
       if (isVerbose) console.error(message);

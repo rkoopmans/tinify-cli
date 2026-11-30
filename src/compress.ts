@@ -232,7 +232,9 @@ async function compressFile(
     claims.claim(outputPath, file);
   }
 
-  await writeFileAtomic(outputPath, await result.toBuffer());
+  await writeFileAtomic(outputPath, await result.toBuffer(), {
+    warn: (message) => ui.warn(`tinify: ${relativePath}: ${message}`),
+  });
 
   const [size, type, width, height] = await Promise.all([
     result.size(),
