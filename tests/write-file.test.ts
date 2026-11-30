@@ -166,7 +166,8 @@ describe("writeFileAtomic", () => {
 
       const err = await writeFileAtomic(path, "new").catch((e) => e);
 
-      expect(err.code).toBe("EACCES");
+      // Windows refuses a read-only file with EPERM.
+      expect(err.code).toBe(IS_WINDOWS ? "EPERM" : "EACCES");
       expect(readFileSync(path, "utf-8")).toBe("old");
       expect(mode(path)).toBe(0o444);
       expect(readdirSync(dir)).toEqual(["img.png"]);

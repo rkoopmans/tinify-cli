@@ -92,7 +92,8 @@ describe("OutputClaims", () => {
     const claims = new OutputClaims();
     claims.claim("out/logo.png", a);
     expect(() => claims.claim("out/logo.png", b)).toThrow(OutputCollisionError);
-    expect(() => claims.claim("out/logo.png", b)).toThrow("abs/a/logo.png");
+    // The first input is named relative to the working folder, with the OS's separator.
+    expect(() => claims.claim("out/logo.png", b)).toThrow(join("abs", "a", "logo.png"));
   });
 
   test("local paths are compared after resolving", () => {
