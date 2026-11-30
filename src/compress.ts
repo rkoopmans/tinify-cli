@@ -1,5 +1,5 @@
-import { constants, type Stats } from "node:fs";
-import { access, mkdir, readFile, stat } from "node:fs/promises";
+import { constants } from "node:fs";
+import { access, mkdir, readFile, realpath, stat } from "node:fs/promises";
 import { dirname } from "node:path";
 
 import tinify from "tinify";
@@ -141,21 +141,23 @@ async function checkOutputDir(dir: string, dryRun: boolean): Promise<void> {
  * Where a local result goes, refusing what would fail after the upload was paid for:
  * "in-place" when outputPath is the input itself (it must be writable), "new" when
  * nothing is there yet (its folder must take a new file). Another file there is
- * refused. Only a missing path counts as nothing there; any other stat error, such as
- * ENAMETOOLONG, is thrown.
+ * refused. The input is recognised by its real path, not its inode number: those lose
+ * precision in JS above 2^53, so two files could compare equal. Only a missing path
+ * counts as nothing there; any other error, such as ENAMETOOLONG, is thrown.
  */
-async function checkDestination(outputPath: string, input: Stats): Promise<"in-place" | "new"> {
-  let existing: Stats;
+async function checkDestination(
+  outputPath: string,
+  inputPath: string,
+): Promise<"in-place" | "new"> {
+  let existing: string;
   try {
-    existing = await stat(outputPath);
+    existing = await realpath(outputPath);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
     await checkFolderWritable(dirname(outputPath));
     return "new";
   }
-  if (existing.dev !== input.dev || existing.ino !== input.ino) {
-    throw new OutputExistsError(outputPath);
-  }
+  if (existing !== (await realpath(inputPath))) throw new OutputExistsError(outputPath);
   await checkFileWritable(outputPath);
   return "in-place";
 }
@@ -230,7 +232,7 @@ async function compressFile(
     await mkdir(dirname(resolveOutputPath(file, target)), { recursive: true });
   let destination: "in-place" | "new" | undefined;
   if (target.kind !== "s3") {
-    if (job.outputPath !== null) destination = await checkDestination(job.outputPath, inputStats);
+    if (job.outputPath !== null) destination = await checkDestination(job.outputPath, filePath);
     // --convert=best: the file name is unknown, but its folder isn't.
     else await checkFolderWritable(dirname(resolveOutputPath(file, target)));
   }
@@ -291,7 +293,7 @@ async function compressFile(
     if (!ext) throw new Error("Tinify did not report the converted format");
     outputPath = resolveOutputPath(file, target, ext);
     claims.claim(outputPath, file);
-    destination = await checkDestination(outputPath, inputStats);
+    destination = await checkDestination(outputPath, filePath);
   }
 
   const data = await result.toBuffer();

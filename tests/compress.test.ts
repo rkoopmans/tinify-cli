@@ -3,6 +3,7 @@ import {
   chmodSync,
   existsSync,
   linkSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -209,10 +210,67 @@ describe("only the input itself is ever replaced", () => {
     expect(readFileSync(join(out, "photo.png"), "utf-8")).toBe("keep me");
   });
 
+  test("another file is never taken for the input, even with the same inode number", async () => {
+    // Inode numbers above 2^53 lose precision in JS: two files can compare equal.
+    const photo = imageFile(join(dir, "in"), "photo.png");
+    const out = join(dir, "out");
+    mkdirSync(out);
+    writeFileSync(join(out, "photo.png"), "keep me");
+    const realStat = fsp.stat;
+    const stat = spyOn(fsp, "stat").mockImplementation((async (
+      ...args: Parameters<typeof realStat>
+    ) => {
+      const info = await realStat(...args);
+      info.dev = 1;
+      info.ino = 1;
+      return info;
+    }) as typeof realStat);
+    try {
+      const { failures } = await compressFiles([photo], opts({ output: out }));
+
+      expect(t.default.fromFile).not.toHaveBeenCalled();
+      expect(failures).toEqual([
+        {
+          path: "photo.png",
+          message: `${join(out, "photo.png")} already exists; refusing to overwrite it`,
+        },
+      ]);
+      expect(readFileSync(join(out, "photo.png"), "utf-8")).toBe("keep me");
+    } finally {
+      stat.mockRestore();
+    }
+  });
+
   test("--output naming the input's own folder replaces the input, as in place", async () => {
     const photo = imageFile(dir, "photo.png", 5000);
 
     const { failures } = await compressFiles([photo], opts({ output: dir }));
+
+    expect(failures).toEqual([]);
+    expect(readFileSync(photo.filePath).length).toBe(1000);
+  });
+
+  test("an input reached through a symlink is written in place: the target gets the result", async () => {
+    const real = imageFile(dir, "real.png", 5000);
+    const link = join(dir, "link.png");
+    symlinkSync(real.filePath, link);
+
+    const { failures } = await compressFiles(
+      [{ filePath: link, relativePath: "link.png" }],
+      opts(),
+    );
+
+    expect(failures).toEqual([]);
+    expect(readFileSync(real.filePath).length).toBe(1000);
+    expect(lstatSync(link).isSymbolicLink()).toBe(true);
+  });
+
+  test("--output naming the input's folder through a symlink replaces the input, as in place", async () => {
+    const photo = imageFile(join(dir, "in"), "photo.png", 5000);
+    const alias = join(dir, "alias");
+    symlinkSync(join(dir, "in"), alias);
+
+    const { failures } = await compressFiles([photo], opts({ output: alias }));
 
     expect(failures).toEqual([]);
     expect(readFileSync(photo.filePath).length).toBe(1000);
