@@ -4,7 +4,7 @@ import { parseArgs as parseArgv } from "node:util";
 import tinify from "tinify";
 
 import pkg from "../package.json";
-import { type CompressOptions, compressFiles } from "./compress";
+import { type CompressOptions, type CompressSummary, compressFiles } from "./compress";
 import { getApiKey, setApiKey } from "./config";
 import { CliError } from "./errors";
 import { resolveFiles } from "./files";
@@ -248,12 +248,15 @@ export async function run(argv: string[], deps: Deps = defaultDeps): Promise<num
   // Only while compressing: before, nothing is written that a stop would have to wait for.
   const controller = new AbortController();
   const stops = listenForStops(controller);
-  const { failures } = await deps
-    .compressFiles(files, { ...options, ui, signal: controller.signal })
-    .finally(() => stops.remove());
+  let summary: CompressSummary;
+  try {
+    summary = await deps.compressFiles(files, { ...options, ui, signal: controller.signal });
+  } finally {
+    stops.remove();
+  }
   const signal = stops.signal();
   if (signal) return 128 + constants.signals[signal];
-  return failures.length > 0 ? 1 : 0;
+  return summary.failures.length > 0 ? 1 : 0;
 }
 
 /**

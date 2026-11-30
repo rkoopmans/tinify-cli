@@ -287,12 +287,17 @@ describe("stopping", () => {
     });
     expect(listenerCounts()).toEqual(before);
 
-    const throwing = makeDeps({
-      compressFiles: mock(async () => {
+    // A rejected promise, and a throw before any promise.
+    for (const compressFiles of [
+      mock(async () => {
         throw new Error("boom");
       }),
-    });
-    await expect(run(argv("a.png"), throwing)).rejects.toThrow("boom");
-    expect(listenerCounts()).toEqual(before);
+      mock(() => {
+        throw new Error("boom");
+      }),
+    ]) {
+      await expect(run(argv("a.png"), makeDeps({ compressFiles }))).rejects.toThrow("boom");
+      expect(listenerCounts()).toEqual(before);
+    }
   });
 });
