@@ -10,6 +10,7 @@
  */
 import { beforeAll, test } from "bun:test";
 
+import { type CliResult, parseReport, type Report } from "./harness";
 import { OS, type Os } from "./os";
 
 export function knownBug(
@@ -43,4 +44,25 @@ export function setupOnce<T>(setup: () => Promise<T>): { get(): T | undefined } 
     if (error !== undefined) throw error;
   });
   return { get: () => (error === undefined ? value : undefined) };
+}
+
+/**
+ * For setupOnce: the run's report, after checking the run went the way the bug or its fix
+ * would make it go. Throws (so "setup works" fails) if the CLI printed no report, exited
+ * with a code outside `codes`, or failed an image for a reason that doesn't match `known`.
+ */
+export function checkedRun(
+  run: CliResult,
+  { codes, known }: { codes: readonly number[]; known?: RegExp },
+): Report {
+  const report = parseReport(run.stdout);
+  if (!codes.includes(run.code)) {
+    throw new Error(`exit code ${run.code}, expected one of ${codes.join(", ")}:\n${run.stderr}`);
+  }
+  for (const failure of report.failures ?? []) {
+    if (!known?.test(failure.message)) {
+      throw new Error(`unexpected failure for ${failure.path}: ${failure.message}`);
+    }
+  }
+  return report;
 }

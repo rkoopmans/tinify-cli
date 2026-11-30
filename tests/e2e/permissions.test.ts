@@ -8,7 +8,7 @@ import { join } from "node:path";
 
 import { BUILDS } from "./harness";
 import { readMarker, writeImage } from "./images";
-import { knownBug, setupOnce } from "./known-bug";
+import { checkedRun, knownBug, setupOnce } from "./known-bug";
 import { CAN_TEST_ACLS, hasDenyEntry, IS_ROOT, IS_WINDOWS, isWriteBlocked, protect } from "./os";
 import { useE2E } from "./setup";
 
@@ -81,7 +81,8 @@ describe.each(BUILDS)("%s", (build) => {
       const before = readFileSync(a);
       const undo = protectChecked(a, "acl");
       try {
-        await s.tinify([a]);
+        // Today the write may go through or fail after the upload; fixed, it's refused.
+        checkedRun(await s.tinify([a]), { codes: [0, 1], known: /not writable|EPERM|EACCES/ });
         return {
           uploads: uploads(),
           unchanged: readFileSync(a).equals(before),
@@ -115,7 +116,11 @@ describe.each(BUILDS)("%s", (build) => {
       mkdirSync(out);
       const undo = protectChecked(out, "acl");
       try {
-        const { code } = await s.tinify([a, `--output=${out}`]);
+        const { code, stdout, stderr } = await s.tinify([a, `--output=${out}`]);
+        // Today the write fails after the upload; fixed, --output is refused up front.
+        if (code !== 1 || !/not writable|EPERM|EACCES/.test(stdout + stderr)) {
+          throw new Error(`unexpected run (exit ${code}):\n${stdout}\n${stderr}`);
+        }
         return { code, uploads: uploads() };
       } finally {
         undo();
@@ -137,8 +142,10 @@ describe.each(BUILDS)("%s", (build) => {
       const b = writeImage(s.path("dir", "b.png"));
       const undo = protectChecked(s.path("dir"), IS_WINDOWS ? "acl" : "mode");
       try {
-        const { code } = await s.tinify([s.path("dir")]);
-        return { code, done: isResult(a) && isResult(b) };
+        const run = await s.tinify([s.path("dir")]);
+        // Today the folder check stops the run (EPERM after the upload on Windows).
+        checkedRun(run, { codes: [0, 1], known: /not writable|not processed|EPERM|EACCES/ });
+        return { code: run.code, done: isResult(a) && isResult(b) };
       } finally {
         undo();
       }
@@ -156,8 +163,10 @@ describe.each(BUILDS)("%s", (build) => {
       const s = e().sandbox();
       // 250 bytes; the temp name next to it is 42 bytes longer, past the 255-byte limit.
       const a = writeImage(s.path(`${"a".repeat(246)}.png`));
-      const { code } = await s.tinify([a]);
-      return { code, done: isResult(a) };
+      const run = await s.tinify([a]);
+      // Today the temp file's name is too long.
+      checkedRun(run, { codes: [0, 1], known: /ENAMETOOLONG|name too long/ });
+      return { code: run.code, done: isResult(a) };
     });
     knownBug(
       "the temp name is 42 bytes longer",

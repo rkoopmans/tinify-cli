@@ -16,7 +16,7 @@ import { isAbsolute, join, sep } from "node:path";
 
 import { BUILDS, parseReport } from "./harness";
 import { formatOfPath, type ImageFormat, MEDIA_TYPE, readMarker, writeImage } from "./images";
-import { knownBug, setupOnce } from "./known-bug";
+import { checkedRun, knownBug, setupOnce } from "./known-bug";
 import { IS_ROOT, IS_WINDOWS, OS } from "./os";
 import { useE2E } from "./setup";
 
@@ -206,8 +206,12 @@ describe.each(BUILDS)("%s", (build) => {
         // Both in flight together, if the CLI lets them be.
         await Promise.race([Promise.all(holds.map((h) => h.arrived)), Bun.sleep(3000)]);
         for (const hold of holds) hold.release();
-        const { stdout } = await run;
-        return { report: parseReport(stdout), uploads: api.uploads().length };
+        const report = checkedRun(await run, {
+          codes: [0, 1],
+          known: /output collision|already exists/,
+        });
+        if (report.results.length === 0) throw new Error("no result was written");
+        return { report, uploads: api.uploads().length };
       });
 
       knownBug(

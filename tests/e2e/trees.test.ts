@@ -8,7 +8,7 @@ import { join } from "node:path";
 
 import { BUILDS, parseReport } from "./harness";
 import { readMarker, writeImage } from "./images";
-import { knownBug, setupOnce } from "./known-bug";
+import { checkedRun, knownBug, setupOnce } from "./known-bug";
 import { OS } from "./os";
 import { useE2E } from "./setup";
 import { buildTree, image, snapshot } from "./trees";
@@ -176,7 +176,8 @@ describe.each(BUILDS)("%s", (build) => {
       const s = e().sandbox();
       const root = s.path("root");
       buildTree(root, { "a.png": image() });
-      await s.tinify([root, join(root, "A.PNG")]);
+      checkedRun(await s.tinify([root, join(root, "A.PNG")]), { codes: [0] });
+      if (uploads() === 0) throw new Error("nothing was uploaded");
       return { uploads: uploads() };
     });
     knownBug(
@@ -196,7 +197,8 @@ describe.each(BUILDS)("%s", (build) => {
       const s = e().sandbox();
       const root = s.path("root");
       buildTree(root, { [NFD]: image() });
-      await s.tinify([root, join(root, NFC)]);
+      checkedRun(await s.tinify([root, join(root, NFC)]), { codes: [0] });
+      if (uploads() === 0) throw new Error("nothing was uploaded");
       return { uploads: uploads() };
     });
     knownBug("files are deduplicated by path string", ["darwin"], "is uploaded once", () => {
@@ -213,8 +215,9 @@ describe.each(BUILDS)("%s", (build) => {
         "photos/a.png": image(),
         "photos-link": { kind: "symlink", target: "photos", type: "dir" },
       });
-      const { code } = await s.tinify([s.path("photos"), s.path("photos-link")]);
-      return { code, uploads: uploads() };
+      checkedRun(await s.tinify([s.path("photos"), s.path("photos-link")]), { codes: [0] });
+      if (uploads() === 0) throw new Error("nothing was uploaded");
+      return { uploads: uploads() };
     });
     knownBug("to-fix #14", ["linux", "darwin", "win32"], "upload each image once", () => {
       const v = setup.get();
@@ -229,10 +232,10 @@ describe.each(BUILDS)("%s", (build) => {
       const photos = s.path("photos");
       buildTree(photos, { "a.png": image(), "b.png": image() });
       const out = `--output=${join(photos, "min")}`;
-      const first = await s.tinify([photos, out]);
-      if (first.code !== 0) throw new Error(`the first run failed:\n${first.stderr}`);
+      checkedRun(await s.tinify([photos, out]), { codes: [0] });
       const afterFirst = uploads();
-      await s.tinify([photos, out]);
+      // Fixed or not, the second run refuses to replace the first run's results.
+      checkedRun(await s.tinify([photos, out]), { codes: [1], known: /already exists/ });
       return {
         secondUploads: uploads() - afterFirst,
         nested: existsSync(join(photos, "min", "min")),
