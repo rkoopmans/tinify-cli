@@ -225,4 +225,15 @@ describe.each(BUILDS)("%s", (build) => {
     expect(code).toBe(0);
     expect(parseReport(stdout).results[0]?.outputPath).toBe("s3://bucket/assets/a.avif");
   });
+
+  test("S3:// in capitals is S3, not a local folder", async () => {
+    const s = e().sandbox();
+    const { code, stdout } = await s.tinify(
+      [touchFile(s.work, "a.png", 10), "--output=S3://bucket/x/", "--dry-run"],
+      AWS,
+    );
+    expect(code).toBe(0);
+    expect(parseReport(stdout).results[0]?.outputPath).toBe("s3://bucket/x/a.png");
+    expect(existsSync(s.path("S3:"))).toBe(false);
+  });
 });

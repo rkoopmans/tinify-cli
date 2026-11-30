@@ -31,6 +31,10 @@ describe("parseOutputTarget", () => {
   });
 });
 
+test.each(["s3://bucket/x/", "S3://bucket/x/"])("%p is S3", (input) => {
+  expect(parseOutputTarget(input)).toEqual({ kind: "s3", bucket: "bucket", key: "x/" });
+});
+
 test("isS3Folder: empty key or trailing slash", () => {
   expect(isS3Folder(s3(""))).toBe(true);
   expect(isS3Folder(s3("assets/"))).toBe(true);

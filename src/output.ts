@@ -22,7 +22,8 @@ export function parseOutputTarget(output: string | undefined): OutputTarget {
   if (output === "") {
     throw new CliError("--output needs a value: a directory or s3://bucket/path/");
   }
-  if (!output.startsWith(S3_SCHEME)) return { kind: "dir", dir: output };
+  if (output.slice(0, S3_SCHEME.length).toLowerCase() !== S3_SCHEME)
+    return { kind: "dir", dir: output };
 
   const rest = output.slice(S3_SCHEME.length);
   const slash = rest.indexOf("/");
