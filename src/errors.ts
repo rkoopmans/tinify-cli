@@ -41,3 +41,17 @@ export class OutputCollisionError extends Error {
     this.name = "OutputCollisionError";
   }
 }
+
+/**
+ * Writing into an existing image failed after it was opened, so it may be damaged.
+ * Carries the cause's errno code, so a full disk (ENOSPC, EDQUOT) still stops the run.
+ */
+export class PartialWriteError extends Error {
+  readonly code: string | undefined;
+
+  constructor(cause: Error) {
+    super(`the write failed partway, so the image may be damaged (${cause.message})`);
+    this.name = "PartialWriteError";
+    this.code = (cause as NodeJS.ErrnoException).code;
+  }
+}
