@@ -15,7 +15,7 @@ import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
 import { join } from "node:path";
 
-import { FolderNotWritableError, PartialWriteError } from "../src/errors";
+import { FolderNotWritableError, InputReplacedError, PartialWriteError } from "../src/errors";
 import {
   checkFolderWritable,
   writeAllSync,
@@ -28,6 +28,12 @@ import { cleanDir, tempDir } from "./helpers";
 const mode = (path: string) => statSync(path).mode & 0o777;
 
 const root = process.getuid?.() === 0;
+
+/** The identity writeInPlace expects: the file `path` leads to now. */
+const identity = (path: string) => {
+  const { dev, ino } = statSync(path);
+  return { dev, ino };
+};
 
 /** Spies on open and rename, recording the order of sync, close and rename calls. */
 function recordCalls(): { calls: string[]; restore: () => void } {
@@ -64,8 +70,9 @@ function recordCalls(): { calls: string[]; restore: () => void } {
 }
 
 /** Makes open resolve a fake handle whose writeFile rejects with `code`. */
-function failingHandle(code: string, message: string) {
+function failingHandle(code: string, message: string, path?: string) {
   const handle = {
+    stat: () => (path ? fsp.stat(path) : Promise.resolve({ dev: 1, ino: 1 })),
     writeFile: () => Promise.reject(Object.assign(new Error(message), { code })),
     truncate: () => Promise.resolve(),
     sync: () => Promise.resolve(),
@@ -172,7 +179,7 @@ describe("writeInPlace", () => {
     linkSync(a, b);
     const inoBefore = statSync(a).ino;
 
-    await writeInPlace(a, Buffer.from("new"));
+    await writeInPlace(a, Buffer.from("new"), identity(a));
 
     expect(readFileSync(a, "utf-8")).toBe("new");
     expect(readFileSync(b, "utf-8")).toBe("new");
@@ -182,7 +189,7 @@ describe("writeInPlace", () => {
   test("a result larger than the original grows the file", async () => {
     const a = join(dir, "a.png");
     writeFileSync(a, "old");
-    await writeInPlace(a, Buffer.from("much longer result"));
+    await writeInPlace(a, Buffer.from("much longer result"), identity(a));
     expect(readFileSync(a, "utf-8")).toBe("much longer result");
   });
 
@@ -191,7 +198,7 @@ describe("writeInPlace", () => {
     const link = join(dir, "link.png");
     writeFileSync(target, "old");
     symlinkSync(target, link);
-    await writeInPlace(link, Buffer.from("new"));
+    await writeInPlace(link, Buffer.from("new"), identity(target));
     expect(lstatSync(link).isSymbolicLink()).toBe(true);
     expect(readFileSync(target, "utf-8")).toBe("new");
   });
@@ -200,7 +207,7 @@ describe("writeInPlace", () => {
     const a = join(dir, "a.png");
     writeFileSync(a, "old");
     chmodSync(a, 0o640);
-    await writeInPlace(a, Buffer.from("new"));
+    await writeInPlace(a, Buffer.from("new"), identity(a));
     expect(mode(a)).toBe(0o640);
   });
 
@@ -210,19 +217,31 @@ describe("writeInPlace", () => {
       const a = join(dir, "a.png");
       writeFileSync(a, "old");
       chmodSync(a, 0o444);
-      const err = await writeInPlace(a, Buffer.from("new")).catch((e) => e);
+      const err = await writeInPlace(a, Buffer.from("new"), identity(a)).catch((e) => e);
       expect(err.code).toBe("EACCES");
       expect(err).not.toBeInstanceOf(PartialWriteError);
       expect(readFileSync(a, "utf-8")).toBe("old");
     },
   );
 
+  test("a path that no longer leads to the expected file is left alone", async () => {
+    const a = join(dir, "a.png");
+    const other = join(dir, "other.png");
+    writeFileSync(a, "old");
+    writeFileSync(other, "someone else's");
+    const err = await writeInPlace(a, Buffer.from("new"), identity(other)).catch((e) => e);
+    expect(err).toBeInstanceOf(InputReplacedError);
+    expect(err.message).toBe(`${a} is no longer the file that was uploaded; left as it is`);
+    expect(readFileSync(a, "utf-8")).toBe("old");
+    expect(readFileSync(other, "utf-8")).toBe("someone else's");
+  });
+
   test("syncs before closing", async () => {
     const a = join(dir, "a.png");
     writeFileSync(a, "old");
     const { calls, restore } = recordCalls();
     try {
-      await writeInPlace(a, Buffer.from("new"));
+      await writeInPlace(a, Buffer.from("new"), identity(a));
     } finally {
       restore();
     }
@@ -230,9 +249,11 @@ describe("writeInPlace", () => {
   });
 
   test("a failure after opening is a PartialWriteError with the errno code", async () => {
-    const { handle, open } = failingHandle("EIO", "EIO: i/o error");
+    const a = join(dir, "a.png");
+    writeFileSync(a, "old");
+    const { handle, open } = failingHandle("EIO", "EIO: i/o error", a);
     try {
-      const err = await writeInPlace(join(dir, "a.png"), Buffer.from("x")).catch((e) => e);
+      const err = await writeInPlace(a, Buffer.from("x"), identity(a)).catch((e) => e);
       expect(err).toBeInstanceOf(PartialWriteError);
       expect(err.code).toBe("EIO");
       expect(err.message).toBe(
@@ -245,10 +266,12 @@ describe("writeInPlace", () => {
   });
 
   test("a close that fails while the write failed doesn't replace the write's error", async () => {
-    const { handle, open } = failingHandle("ENOSPC", "ENOSPC: no space left");
+    const a = join(dir, "a.png");
+    writeFileSync(a, "old");
+    const { handle, open } = failingHandle("ENOSPC", "ENOSPC: no space left", a);
     handle.close.mockImplementation(() => Promise.reject(new Error("close failed")));
     try {
-      const err = await writeInPlace(join(dir, "a.png"), Buffer.from("x")).catch((e) => e);
+      const err = await writeInPlace(a, Buffer.from("x"), identity(a)).catch((e) => e);
       expect(err).toBeInstanceOf(PartialWriteError);
       expect(err.code).toBe("ENOSPC");
     } finally {

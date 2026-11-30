@@ -3,7 +3,12 @@ import { constants, writeSync } from "node:fs";
 import { access, chmod, mkdir, open, realpath, rename, rm, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
-import { FolderNotWritableError, OutputExistsError, PartialWriteError } from "./errors";
+import {
+  FolderNotWritableError,
+  InputReplacedError,
+  OutputExistsError,
+  PartialWriteError,
+} from "./errors";
 
 /*
  * Images are written in place (writeInPlace) or created new (writeNew), never
@@ -13,12 +18,29 @@ import { FolderNotWritableError, OutputExistsError, PartialWriteError } from "./
 
 /**
  * Overwrites the existing file `path` with `data`, keeping its inode, permissions,
- * owner and hard links; writes through a symlink. An error from opening propagates
- * unchanged (the file is untouched); any later one is a PartialWriteError, as the
- * file may be damaged.
+ * owner and hard links; writes through a symlink. Only if the file opened is still
+ * the `expected` one (the path may have been repointed or replaced since the upload
+ * began): otherwise nothing is written and it is an InputReplacedError. An error from
+ * opening propagates unchanged (the file is untouched); any later one is a
+ * PartialWriteError, as the file may be damaged.
  */
-export async function writeInPlace(path: string, data: Uint8Array): Promise<void> {
+export async function writeInPlace(
+  path: string,
+  data: Uint8Array,
+  expected: { dev: number; ino: number },
+): Promise<void> {
   const handle = await open(path, "r+");
+  try {
+    const actual = await handle.stat();
+    if (actual.dev !== expected.dev || actual.ino !== expected.ino) {
+      await handle.close().catch(() => {});
+      throw new InputReplacedError(path);
+    }
+  } catch (err) {
+    if (err instanceof InputReplacedError) throw err;
+    await handle.close().catch(() => {});
+    throw err;
+  }
   try {
     // Writes from offset 0 without shortening the file: truncate cuts the old tail.
     await handle.writeFile(data);

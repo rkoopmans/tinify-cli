@@ -55,3 +55,15 @@ export class PartialWriteError extends Error {
     this.code = (cause as NodeJS.ErrnoException).code;
   }
 }
+
+/**
+ * The path of an input leads to another file than the one that was uploaded (a symlink
+ * was repointed, or the file replaced) by the time its result was ready. Nothing is
+ * written; only that image fails.
+ */
+export class InputReplacedError extends Error {
+  constructor(path: string) {
+    super(`${path} is no longer the file that was uploaded; left as it is`);
+    this.name = "InputReplacedError";
+  }
+}

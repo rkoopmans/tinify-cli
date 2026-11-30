@@ -5,7 +5,7 @@ import { dirname } from "node:path";
 import tinify from "tinify";
 
 import { formatBytes } from "./bytes";
-import { CliError, OutputCollisionError, OutputExistsError } from "./errors";
+import { CliError, InputReplacedError, OutputCollisionError, OutputExistsError } from "./errors";
 import type { ResolvedFile } from "./files";
 import { type ConvertFormat, convertMime, mimeForFile } from "./formats";
 import {
@@ -165,7 +165,13 @@ const SHARED_WRITE_ERRORS = new Set(["ENOSPC", "EDQUOT"]);
 
 /** Errors caused by the input file itself. They say nothing about the account or the bucket. */
 function isFileSpecific(err: Error): boolean {
-  if (err instanceof OutputCollisionError || err instanceof OutputExistsError) return true;
+  if (
+    err instanceof OutputCollisionError ||
+    err instanceof OutputExistsError ||
+    err instanceof InputReplacedError
+  ) {
+    return true;
+  }
   if (err instanceof tinify.Error) {
     // 413: too large; 415: not a supported image.
     return err instanceof tinify.ClientError && (err.status === 413 || err.status === 415);
@@ -316,7 +322,8 @@ async function compressFile(
     };
   }
   job.writing = true;
-  await (destination === "in-place" ? writeInPlace : writeNew)(outputPath, data);
+  if (destination === "in-place") await writeInPlace(outputPath, data, inputStats);
+  else await writeNew(outputPath, data);
 
   ui.verbose(`Completed ${relativePath} in ${Math.round(performance.now() - t0)}ms`);
 

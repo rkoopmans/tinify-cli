@@ -6,7 +6,10 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  renameSync,
   statSync,
+  symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import * as fsp from "node:fs/promises";
@@ -256,6 +259,54 @@ describe("writing the result", () => {
       { path: "photo.png", message: `${webp} already exists; refusing to overwrite it` },
     ]);
     expect(readFileSync(webp, "utf-8")).toBe("someone else's");
+  });
+
+  test("an input symlink pointed at another image during the upload: that image is kept", async () => {
+    const real = imageFile(dir, "real.png", 5000);
+    const other = imageFile(dir, "other.png", 5000);
+    const link = join(dir, "link.png");
+    symlinkSync(real.filePath, link);
+    t.result.toBuffer.mockImplementation(async () => {
+      unlinkSync(link);
+      symlinkSync(other.filePath, link);
+      return new Uint8Array(3);
+    });
+
+    const { failures, stopped } = await compressFiles(
+      [{ filePath: link, relativePath: "link.png" }],
+      opts(),
+    );
+
+    expect(failures).toEqual([
+      {
+        path: "link.png",
+        message: `${link} is no longer the file that was uploaded; left as it is`,
+      },
+    ]);
+    expect(stopped).toBeUndefined();
+    expect(readFileSync(other.filePath)).toEqual(Buffer.alloc(5000));
+    expect(readFileSync(real.filePath)).toEqual(Buffer.alloc(5000));
+  });
+
+  test("an input replaced by a rename during the upload: the replacement is kept", async () => {
+    const photo = imageFile(dir, "photo.png", 5000);
+    const next = join(dir, "next.png");
+    t.result.toBuffer.mockImplementation(async () => {
+      writeFileSync(next, "the replacement");
+      renameSync(next, photo.filePath);
+      return new Uint8Array(3);
+    });
+
+    const { failures, stopped } = await compressFiles([photo], opts());
+
+    expect(failures).toEqual([
+      {
+        path: "photo.png",
+        message: `${photo.filePath} is no longer the file that was uploaded; left as it is`,
+      },
+    ]);
+    expect(stopped).toBeUndefined();
+    expect(readFileSync(photo.filePath, "utf-8")).toBe("the replacement");
   });
 
   test.skipIf(root)("a writable image in a read-only folder is compressed in place", async () => {
