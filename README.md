@@ -230,7 +230,7 @@ The shape is always an object with a `results` array. `failures` is present only
 
 `tinify` exits `1` if any file failed, `0` otherwise. A broken image doesn't stop the rest of the run: it's reported, and the other files still compress. Results are listed in the order the files were given.
 
-Some errors would hit every remaining file, such as an invalid key, a monthly limit that has run out, or a full disk. Those stop the run. An `--output` folder that is a file, or that you can't write to, is refused before anything is uploaded. A folder that a result goes into but that you can't add files to stops the run before that image is uploaded, since even an in-place result needs it for its temporary file. Files that were never sent are listed in `failures` with a message starting `not processed:`, so a script can tell exactly which files to retry.
+Some errors would hit every remaining file, such as an invalid key, a monthly limit that has run out, or a full disk. Those stop the run. An `--output` folder that is a file, or that you can't write to, is refused before anything is uploaded. An in-place result is written into the image itself, so it needs no access to the folder. A folder that a new result goes into (with `--convert`, or a subfolder of `--output`) but that you can't add files to fails only the images going there, before they are uploaded; the rest of the run carries on. Files that were never sent are listed in `failures` with a message starting `not processed:`, so a script can tell exactly which files to retry.
 
 ## All options
 
