@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import {
   chmodSync,
   existsSync,
@@ -8,6 +8,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import * as fsp from "node:fs/promises";
 import { basename, join } from "node:path";
 
 import { imageFile, makeTinifyMock, mockUI, setEnv, cleanDir, tempDir } from "./helpers";
@@ -282,6 +283,51 @@ describe("writing the result", () => {
     }
   });
 
+  test.skipIf(root)(
+    "a folder that won't take results fails only the images going there",
+    async () => {
+      const locked = join(dir, "locked");
+      const a = imageFile(locked, "a.png");
+      const b = imageFile(locked, "b.png");
+      const c = imageFile(dir, "c.png");
+      chmodSync(locked, 0o555);
+      try {
+        const { failures, results } = await compressFiles([a, b, c], opts({ convert: "webp" }));
+        expect(t.default.fromFile).toHaveBeenCalledTimes(1);
+        expect(t.default.fromFile).toHaveBeenCalledWith(c.filePath);
+        expect(failures).toEqual([
+          { path: "a.png", message: `the folder ${locked} is not writable (EACCES)` },
+          { path: "b.png", message: `the folder ${locked} is not writable (EACCES)` },
+        ]);
+        expect(results.map((r) => r.relativePath)).toEqual(["c.png"]);
+        expect(ui.error).not.toHaveBeenCalledWith(expect.stringContaining("not processed"));
+      } finally {
+        chmodSync(locked, 0o755);
+      }
+    },
+  );
+
+  test("a read-only drive (EROFS) before the upload fails only that image", async () => {
+    const a = imageFile(dir, "a.png");
+    const others = ["b.png", "c.png", "d.png"].map((n) => imageFile(dir, n));
+    const realAccess = fsp.access;
+    const spy = spyOn(fsp, "access").mockImplementation(async (path, mode) => {
+      if (path === a.filePath)
+        throw Object.assign(new Error("EROFS: read-only"), { code: "EROFS" });
+      return realAccess(path, mode);
+    });
+    try {
+      const { failures, results } = await compressFiles([a, ...others], opts());
+      expect(failures).toHaveLength(1);
+      expect(failures[0]!.path).toBe("a.png");
+      expect(failures[0]!.message).not.toStartWith("not processed:");
+      expect(results.map((r) => r.relativePath)).toEqual(["b.png", "c.png", "d.png"]);
+      expect(ui.error).not.toHaveBeenCalledWith(expect.stringContaining("not processed"));
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   test("a 255-byte name is compressed in place; a 254-byte .png converts to a 255-byte .webp", async () => {
     const long = imageFile(dir, `${"a".repeat(251)}.png`, 5000);
     const inPlace = await compressFiles([long], opts());
@@ -408,7 +454,7 @@ describe("local destination is checked before anything is uploaded", () => {
     },
   );
 
-  test.each(["ENOSPC", "EDQUOT", "EROFS"])(
+  test.each(["ENOSPC", "EDQUOT"])(
     "%s while writing a result stops the run: the next upload would fail too",
     async (code) => {
       const files = ["a.png", "b.png", "c.png", "d.png"].map((n) => imageFile(dir, n));

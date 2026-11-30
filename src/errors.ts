@@ -13,8 +13,8 @@ export class CliError extends Error {
 }
 
 /**
- * A result's folder doesn't let this process add files, so the result couldn't be
- * written. The run stops: the other results going into that folder couldn't be either.
+ * A new result's folder doesn't let this process add files, so the result couldn't be
+ * written. Only the images going into that folder fail; the others carry on.
  */
 export class FolderNotWritableError extends Error {
   constructor(folder: string, code: string) {
