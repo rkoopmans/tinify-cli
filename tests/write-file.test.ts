@@ -6,6 +6,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   statSync,
   symlinkSync,
   writeFileSync,
@@ -95,7 +96,7 @@ describe("writeFileAtomic", () => {
       expect(readFileSync(path, "utf-8")).toBe("new");
       expect(statSync(path).gid).toBe(process.getegid!());
       expect(warnings).toEqual([
-        `couldn't keep the owner and group of ${path} (EPERM): it now belongs to ` +
+        `couldn't keep the owner and group of ${realpathSync(path)} (EPERM): it now belongs to ` +
           `${process.getuid!()}:${process.getegid!()} instead of ${process.getuid!()}:${otherGroup}`,
       ]);
       expect(readdirSync(dir)).toEqual(["img.png"]);
@@ -129,7 +130,7 @@ describe("writeFileAtomic", () => {
       expect(readFileSync(path, "utf-8")).toBe("new");
       expect(statSync(path).gid).toBe(otherGroup!);
       expect(warnings).toEqual([
-        `couldn't keep the owner and group of ${path} (EPERM): it now belongs to ` +
+        `couldn't keep the owner and group of ${realpathSync(path)} (EPERM): it now belongs to ` +
           `${process.getuid!()}:${otherGroup} instead of 12345:${otherGroup}`,
       ]);
     },
@@ -146,7 +147,7 @@ describe("writeFileAtomic", () => {
       try {
         const err = await writeFileAtomic(path, "new").catch((e) => e);
         expect(err).toBeInstanceOf(FolderNotWritableError);
-        expect(err.message).toBe(`the folder ${sub} is not writable (EACCES)`);
+        expect(err.message).toBe(`the folder ${realpathSync(sub)} is not writable (EACCES)`);
         expect(readFileSync(path, "utf-8")).toBe("old");
       } finally {
         chmodSync(sub, 0o755);

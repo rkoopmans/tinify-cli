@@ -1,5 +1,13 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
-import { chmodSync, chownSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  chownSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
 import * as fsp from "node:fs/promises";
 import { basename, join } from "node:path";
 
@@ -337,12 +345,14 @@ describe("local destination is checked before anything is uploaded", () => {
         const { failures } = await compressFiles(files, opts());
 
         expect(t.default.fromFile).not.toHaveBeenCalled();
+        // The message names the folder's real path (on macOS, /var is /private/var).
+        const real = realpathSync(locked);
         expect(failures).toEqual([
-          { path: "a.png", message: `the folder ${locked} is not writable (EACCES)` },
-          { path: "b.png", message: `the folder ${locked} is not writable (EACCES)` },
+          { path: "a.png", message: `the folder ${real} is not writable (EACCES)` },
+          { path: "b.png", message: `the folder ${real} is not writable (EACCES)` },
           {
             path: "c.png",
-            message: `not processed: the folder ${locked} is not writable (EACCES)`,
+            message: `not processed: the folder ${real} is not writable (EACCES)`,
           },
         ]);
         expect(ui.error).toHaveBeenCalledWith(expect.stringContaining("1 file(s) not processed"));
