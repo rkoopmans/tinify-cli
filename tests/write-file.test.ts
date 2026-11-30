@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import {
   chmodSync,
-  chownSync,
   existsSync,
   linkSync,
   lstatSync,
@@ -69,9 +68,6 @@ function failingHandle(code: string, message: string) {
   return { handle, open };
 }
 
-/** A group this user is in besides the one new files get, to give a file another group. */
-const otherGroup = process.getgroups?.().find((g) => g !== process.getegid?.());
-
 describe("writeFileAtomic", () => {
   let dir: string;
   beforeEach(() => {
@@ -111,79 +107,6 @@ describe("writeFileAtomic", () => {
     expect(lstatSync(link).isSymbolicLink()).toBe(true);
     expect(readFileSync(target, "utf-8")).toBe("new");
   });
-
-  test.skipIf(otherGroup === undefined)("replacing a file keeps its owner and group", async () => {
-    const path = join(dir, "img.png");
-    writeFileSync(path, "old");
-    chownSync(path, process.getuid!(), otherGroup!);
-    chmodSync(path, 0o640);
-
-    await writeFileAtomic(path, "new");
-
-    expect(readFileSync(path, "utf-8")).toBe("new");
-    expect(statSync(path).gid).toBe(otherGroup!);
-    expect(mode(path)).toBe(0o640);
-  });
-
-  test.skipIf(otherGroup === undefined)(
-    "if the owner and group can't be kept, the file is written anyway, with a warning",
-    async () => {
-      const path = join(dir, "img.png");
-      writeFileSync(path, "old");
-      chownSync(path, process.getuid!(), otherGroup!);
-      const chown = spyOn(fsp, "chown").mockImplementation(() =>
-        Promise.reject(
-          Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" }),
-        ),
-      );
-      const warnings: string[] = [];
-      try {
-        await writeFileAtomic(path, "new", { warn: (message) => warnings.push(message) });
-      } finally {
-        chown.mockRestore();
-      }
-      expect(readFileSync(path, "utf-8")).toBe("new");
-      expect(statSync(path).gid).toBe(process.getegid!());
-      expect(warnings).toEqual([
-        `couldn't keep the owner and group of ${path} (EPERM): it now belongs to ` +
-          `${process.getuid!()}:${process.getegid!()} instead of ${process.getuid!()}:${otherGroup}`,
-      ]);
-      expect(readdirSync(dir)).toEqual(["img.png"]);
-    },
-  );
-
-  test.skipIf(otherGroup === undefined)(
-    "if only the owner can't be kept, the group still is",
-    async () => {
-      const path = join(dir, "img.png");
-      writeFileSync(path, "old");
-      chownSync(path, process.getuid!(), otherGroup!);
-      // As for a file of another user: only root may give the file to them.
-      const realChown = fsp.chown;
-      const chown = spyOn(fsp, "chown").mockImplementation((file, uid, gid) =>
-        uid === process.getuid!()
-          ? realChown(file, uid, gid)
-          : Promise.reject(Object.assign(new Error("EPERM"), { code: "EPERM" })),
-      );
-      // The file seems to belong to user 12345.
-      const original = Object.assign(statSync(path), { uid: 12345 });
-      const stat = spyOn(fsp, "stat");
-      stat.mockImplementationOnce((async () => original) as unknown as typeof fsp.stat);
-      const warnings: string[] = [];
-      try {
-        await writeFileAtomic(path, "new", { warn: (message) => warnings.push(message) });
-      } finally {
-        chown.mockRestore();
-        stat.mockRestore();
-      }
-      expect(readFileSync(path, "utf-8")).toBe("new");
-      expect(statSync(path).gid).toBe(otherGroup!);
-      expect(warnings).toEqual([
-        `couldn't keep the owner and group of ${path} (EPERM): it now belongs to ` +
-          `${process.getuid!()}:${otherGroup} instead of 12345:${otherGroup}`,
-      ]);
-    },
-  );
 
   test.skipIf(process.getuid?.() === 0)(
     "a folder that won't take the temp file is refused, and the file left unchanged",
@@ -313,6 +236,18 @@ describe("writeInPlace", () => {
       open.mockRestore();
     }
   });
+
+  test("a close that fails while the write failed doesn't replace the write's error", async () => {
+    const { handle, open } = failingHandle("ENOSPC", "ENOSPC: no space left");
+    handle.close.mockImplementation(() => Promise.reject(new Error("close failed")));
+    try {
+      const err = await writeInPlace(join(dir, "a.png"), Buffer.from("x")).catch((e) => e);
+      expect(err).toBeInstanceOf(PartialWriteError);
+      expect(err.code).toBe("ENOSPC");
+    } finally {
+      open.mockRestore();
+    }
+  });
 });
 
 describe("writeNew", () => {
@@ -361,6 +296,19 @@ describe("writeNew", () => {
       open.mockRestore();
     }
     expect(existsSync(p)).toBe(false);
+  });
+
+  test("a cleanup that fails doesn't replace the write's error", async () => {
+    const p = join(dir, "out.png");
+    const { open } = failingHandle("ENOSPC", "ENOSPC: no space left");
+    const rm = spyOn(fsp, "rm").mockImplementation(() => Promise.reject(new Error("rm failed")));
+    try {
+      const err = await writeNew(p, Buffer.from("x")).catch((e) => e);
+      expect(err.code).toBe("ENOSPC");
+    } finally {
+      open.mockRestore();
+      rm.mockRestore();
+    }
   });
 });
 

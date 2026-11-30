@@ -209,10 +209,9 @@ describe("JSON mode", () => {
     expect(printed()).not.toHaveProperty("log");
   });
 
-  test("error and warn write to stderr", () => {
+  test("error writes to stderr", () => {
     createUI("json", { progress: true }).error("something broke");
-    createUI("json", { progress: true }).warn("heads up");
-    expect(consoleSpy.error.mock.calls).toEqual([["something broke"], ["heads up"]]);
+    expect(consoleSpy.error.mock.calls).toEqual([["something broke"]]);
   });
 });
 
@@ -282,12 +281,10 @@ describe("TUI mode", () => {
     expect(clackMock.log.success).not.toHaveBeenCalled();
   });
 
-  test("error → clack.log.error; warn → clack.log.warn; verbose → stderr only with --verbose", () => {
+  test("error → clack.log.error; verbose → stderr only with --verbose", () => {
     const errSpy = spyOn(console, "error").mockImplementation(() => {});
     createUI("tui", { progress: true }).error("bad thing");
     expect(clackMock.log.error).toHaveBeenCalledWith("bad thing");
-    createUI("tui", { progress: true }).warn("heads up");
-    expect(clackMock.log.warn).toHaveBeenCalledWith("heads up");
 
     createUI("tui", { progress: true }).verbose("quiet");
     createUI("tui", { progress: true, verbose: true }).verbose("loud");

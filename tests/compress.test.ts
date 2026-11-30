@@ -1,6 +1,13 @@
-import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
-import { chmodSync, chownSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import * as fsp from "node:fs/promises";
+import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import {
+  chmodSync,
+  existsSync,
+  linkSync,
+  mkdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { basename, join } from "node:path";
 
 import { imageFile, makeTinifyMock, mockUI, setEnv, cleanDir, tempDir } from "./helpers";
@@ -14,6 +21,19 @@ import { CliError } from "../src/errors";
 import { parseOutputTarget } from "../src/output";
 
 const { AccountError, ClientError } = tinifyMock.default;
+
+const root = process.getuid?.() === 0;
+
+/** Whether the temp folder's file system treats Photo and photo as one name. */
+const caseInsensitive = (() => {
+  const probe = tempDir();
+  try {
+    writeFileSync(join(probe, "X"), "");
+    return existsSync(join(probe, "x"));
+  } finally {
+    cleanDir(probe);
+  }
+})();
 
 let t: ReturnType<typeof makeTinifyMock>;
 let dir: string;
@@ -206,31 +226,96 @@ describe("only the input itself is ever replaced", () => {
   });
 });
 
-/** A group this user is in besides the one new files get, to give a file another group. */
-const otherGroup = process.getgroups?.().find((g) => g !== process.getegid?.());
-
-test.skipIf(otherGroup === undefined)(
-  "an owner and group that can't be kept are a warning: the result is still written",
-  async () => {
+describe("writing the result", () => {
+  test("in place keeps the inode; a hard link sees the compressed bytes", async () => {
     const photo = imageFile(dir, "photo.png", 5000);
-    chownSync(photo.filePath, process.getuid!(), otherGroup!);
-    const chown = spyOn(fsp, "chown").mockImplementation(() =>
-      Promise.reject(Object.assign(new Error("EPERM"), { code: "EPERM" })),
-    );
+    const link = join(dir, "link.png");
+    linkSync(photo.filePath, link);
+    const ino = statSync(photo.filePath).ino;
+
+    const { failures } = await compressFiles([photo], opts());
+
+    expect(failures).toEqual([]);
+    expect(statSync(photo.filePath).ino).toBe(ino);
+    expect(readFileSync(link).length).toBe(1000);
+  });
+
+  test("an output created during the upload is refused, and that file kept", async () => {
+    const photo = imageFile(dir, "photo.png");
+    const webp = join(dir, "photo.webp");
+    t.result.toBuffer.mockImplementation(async () => {
+      writeFileSync(webp, "someone else's");
+      return new Uint8Array(3);
+    });
+
+    const { failures } = await compressFiles([photo], opts({ convert: "webp" }));
+
+    expect(failures).toEqual([
+      { path: "photo.png", message: `${webp} already exists; refusing to overwrite it` },
+    ]);
+    expect(readFileSync(webp, "utf-8")).toBe("someone else's");
+  });
+
+  test.skipIf(root)("a writable image in a read-only folder is compressed in place", async () => {
+    const locked = join(dir, "locked");
+    const photo = imageFile(locked, "photo.png", 5000);
+    chmodSync(locked, 0o555);
     try {
       const { failures } = await compressFiles([photo], opts());
       expect(failures).toEqual([]);
+      expect(readFileSync(photo.filePath).length).toBe(1000);
     } finally {
-      chown.mockRestore();
+      chmodSync(locked, 0o755);
     }
-    expect(readFileSync(photo.filePath).length).toBe(1000);
-    expect(ui.warn).toHaveBeenCalledWith(
-      expect.stringMatching(
-        /^tinify: photo\.png: couldn't keep the owner and group of .*photo\.png \(EPERM\)/,
-      ),
-    );
-  },
-);
+  });
+
+  test.skipIf(root)("--convert=best into a read-only folder fails before any upload", async () => {
+    const locked = join(dir, "locked");
+    const photo = imageFile(locked, "photo.png");
+    chmodSync(locked, 0o555);
+    try {
+      const { failures } = await compressFiles([photo], opts({ convert: "best" }));
+      expect(t.default.fromFile).not.toHaveBeenCalled();
+      expect(failures[0]!.message).toBe(`the folder ${locked} is not writable (EACCES)`);
+    } finally {
+      chmodSync(locked, 0o755);
+    }
+  });
+
+  test("a 255-byte name is compressed in place; a 254-byte .png converts to a 255-byte .webp", async () => {
+    const long = imageFile(dir, `${"a".repeat(251)}.png`, 5000);
+    const inPlace = await compressFiles([long], opts());
+    expect(inPlace.failures).toEqual([]);
+    expect(readFileSync(long.filePath).length).toBe(1000);
+
+    const name = `${"b".repeat(250)}.png`;
+    const converted = await compressFiles([imageFile(dir, name)], opts({ convert: "webp" }));
+    expect(converted.failures).toEqual([]);
+    expect(existsSync(join(dir, `${"b".repeat(250)}.webp`))).toBe(true);
+  });
+
+  test("a converted name longer than the file system allows fails before the upload", async () => {
+    const photo = imageFile(dir, `${"c".repeat(251)}.png`);
+
+    const { failures } = await compressFiles([photo], opts({ convert: "webp" }));
+
+    expect(t.default.fromFile).not.toHaveBeenCalled();
+    expect(failures[0]!.message).toContain("ENAMETOOLONG");
+  });
+
+  test.skipIf(!caseInsensitive)(
+    "Photo.png and photo.jpg to webp on a case-insensitive disk: one result, one 'already exists'",
+    async () => {
+      const files = [imageFile(dir, "Photo.png"), imageFile(dir, "photo.jpg")];
+
+      const { results, failures } = await compressFiles(files, opts({ convert: "webp" }));
+
+      expect(results).toHaveLength(1);
+      expect(failures).toHaveLength(1);
+      expect(failures[0]!.message).toContain("already exists; refusing to overwrite it");
+    },
+  );
+});
 
 describe("dry run", () => {
   test("no API calls and no folders created", async () => {
@@ -320,35 +405,6 @@ describe("local destination is checked before anything is uploaded", () => {
       ]);
       expect(results.map((r) => r.relativePath)).toEqual(["b.png"]);
       expect(readFileSync(photo.filePath)).toEqual(Buffer.alloc(100));
-    },
-  );
-
-  test.skipIf(process.getuid?.() === 0)(
-    "a folder that won't take results stops the run before anything is uploaded",
-    async () => {
-      const locked = join(dir, "locked");
-      const files = [
-        imageFile(locked, "a.png"),
-        imageFile(locked, "b.png"),
-        imageFile(dir, "c.png"),
-      ];
-      chmodSync(locked, 0o555);
-      try {
-        const { failures } = await compressFiles(files, opts());
-
-        expect(t.default.fromFile).not.toHaveBeenCalled();
-        expect(failures).toEqual([
-          { path: "a.png", message: `the folder ${locked} is not writable (EACCES)` },
-          { path: "b.png", message: `the folder ${locked} is not writable (EACCES)` },
-          {
-            path: "c.png",
-            message: `not processed: the folder ${locked} is not writable (EACCES)`,
-          },
-        ]);
-        expect(ui.error).toHaveBeenCalledWith(expect.stringContaining("1 file(s) not processed"));
-      } finally {
-        chmodSync(locked, 0o755);
-      }
     },
   );
 

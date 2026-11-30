@@ -25,7 +25,7 @@ import {
 import type { ResizeOptions } from "./resize";
 import { type S3Credentials, s3Credentials } from "./s3";
 import type { UI } from "./ui";
-import { checkWritable, writeFileAtomic } from "./write-file";
+import { checkFileWritable, checkFolderWritable, writeInPlace, writeNew } from "./write-file";
 
 export interface CompressOptions {
   output: OutputTarget;
@@ -124,15 +124,26 @@ async function checkOutputDir(dir: string, dryRun: boolean): Promise<void> {
 }
 
 /**
- * Refuses a local result that would replace a file other than its own input, or that
- * couldn't be written: the file is write-protected, or its folder won't take it.
+ * Where a local result goes, refusing what would fail after the upload was paid for:
+ * "in-place" when outputPath is the input itself (it must be writable), "new" when
+ * nothing is there yet (its folder must take a new file). Another file there is
+ * refused. Only a missing path counts as nothing there; any other stat error, such as
+ * ENAMETOOLONG, is thrown.
  */
-async function checkDestination(outputPath: string, input: Stats): Promise<void> {
-  const existing = await stat(outputPath).catch(() => undefined);
-  if (existing && (existing.dev !== input.dev || existing.ino !== input.ino)) {
+async function checkDestination(outputPath: string, input: Stats): Promise<"in-place" | "new"> {
+  let existing: Stats;
+  try {
+    existing = await stat(outputPath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    await checkFolderWritable(dirname(outputPath));
+    return "new";
+  }
+  if (existing.dev !== input.dev || existing.ino !== input.ino) {
     throw new OutputExistsError(outputPath);
   }
-  await checkWritable(outputPath);
+  await checkFileWritable(outputPath);
+  return "in-place";
 }
 
 /** Local write errors that every remaining result would hit too. */
@@ -201,8 +212,11 @@ async function compressFile(
   // that can't be written.
   if (target.kind === "dir")
     await mkdir(dirname(resolveOutputPath(file, target)), { recursive: true });
-  if (target.kind !== "s3" && job.outputPath !== null) {
-    await checkDestination(job.outputPath, inputStats);
+  let destination: "in-place" | "new" | undefined;
+  if (target.kind !== "s3") {
+    if (job.outputPath !== null) destination = await checkDestination(job.outputPath, inputStats);
+    // --convert=best: the file name is unknown, but its folder isn't.
+    else await checkFolderWritable(dirname(resolveOutputPath(file, target)));
   }
 
   const t0 = performance.now();
@@ -251,12 +265,11 @@ async function compressFile(
     if (!ext) throw new Error("Tinify did not report the converted format");
     outputPath = resolveOutputPath(file, target, ext);
     claims.claim(outputPath, file);
-    await checkDestination(outputPath, inputStats);
+    destination = await checkDestination(outputPath, inputStats);
   }
 
-  await writeFileAtomic(outputPath, await result.toBuffer(), {
-    warn: (message) => ui.warn(`tinify: ${relativePath}: ${message}`),
-  });
+  const data = await result.toBuffer();
+  await (destination === "in-place" ? writeInPlace : writeNew)(outputPath, data);
 
   const [size, type, width, height] = await Promise.all([
     result.size(),
