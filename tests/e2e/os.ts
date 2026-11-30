@@ -12,10 +12,19 @@ export type Protection = "mode" | "acl";
 
 let sid: string | undefined;
 
+/** A program in Windows' System32, by full path: Git Bash puts its own whoami first on PATH. */
+const system32 = (exe: string) => join(process.env.SystemRoot ?? "C:\\Windows", "System32", exe);
+
 /** The current user's SID, from `whoami /user`. Windows only. */
 function currentSid(): string {
   if (sid) return sid;
-  const out = Bun.spawnSync(["whoami", "/user", "/fo", "csv", "/nh"]).stdout.toString();
+  const out = Bun.spawnSync([
+    system32("whoami.exe"),
+    "/user",
+    "/fo",
+    "csv",
+    "/nh",
+  ]).stdout.toString();
   const match = /"(S-1-[\d-]+)"/.exec(out);
   if (!match?.[1]) throw new Error(`whoami /user gave no SID: ${out}`);
   sid = match[1];
@@ -24,7 +33,7 @@ function currentSid(): string {
 
 /** Runs icacls.exe directly, with literal arguments: no shell, no path rewriting. */
 function icacls(args: string[]): string {
-  const result = Bun.spawnSync(["icacls", ...args]);
+  const result = Bun.spawnSync([system32("icacls.exe"), ...args]);
   const output = result.stdout.toString() + result.stderr.toString();
   if (result.exitCode !== 0) {
     throw new Error(`icacls ${args.join(" ")} failed (${result.exitCode}): ${output}`);
