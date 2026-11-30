@@ -483,20 +483,39 @@ describe.each(BUILDS)("%s", (build) => {
       expect(readFileSync(a)).toEqual(before);
     });
 
-    test("a reader that stops early (tinify … | head) is not an error", async () => {
-      const s = e().sandbox();
-      // A report well past the 64 KiB a pipe holds, so the CLI is still writing when the reader goes.
-      for (let i = 0; i < 1000; i++) writeImage(s.path("many", `${i}.png`), "png", "x", 200);
-      const { code, stderr } = await s.tinify(
-        [s.path("many"), "--dry-run"],
-        {},
-        {
-          closeStdoutEarly: true,
-        },
-      );
-      expect(stderr).toBe("");
-      expect(code).toBe(0);
-    });
+    // A real pipe whose reader exits after one byte, so the CLI's next write gets EPIPE.
+    test.skipIf(IS_WINDOWS)(
+      "a reader that stops early (tinify … | head -c 1) is not an error",
+      async () => {
+        const s = e().sandbox();
+        for (let i = 0; i < 1000; i++) writeImage(s.path("many", `${i}.png`), "png", "x", 200);
+        const { code, stderr } = await s.tinify(
+          [s.path("many"), "--dry-run"],
+          {},
+          { stdoutTo: "> >(head -c 1 > /dev/null)" },
+        );
+        expect(stderr).toBe("");
+        expect(code).toBe(0);
+      },
+    );
+
+    test.skipIf(!IS_WINDOWS)(
+      "a reader that stops early (closed early, Windows) is not an error",
+      async () => {
+        const s = e().sandbox();
+        // A report well past the 64 KiB a pipe holds, so the CLI is still writing when the reader goes.
+        for (let i = 0; i < 1000; i++) writeImage(s.path("many", `${i}.png`), "png", "x", 200);
+        const { code, stderr } = await s.tinify(
+          [s.path("many"), "--dry-run"],
+          {},
+          {
+            closeStdoutEarly: true,
+          },
+        );
+        expect(stderr).toBe("");
+        expect(code).toBe(0);
+      },
+    );
 
     // Bun (1.3.10) loses what is still queued for a pipe when the process exits.
     test.skipIf(IS_WINDOWS)("a report longer than a pipe holds arrives whole", async () => {
