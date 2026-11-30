@@ -11,7 +11,16 @@ import {
 import * as fsp from "node:fs/promises";
 import { basename, join } from "node:path";
 
-import { imageFile, makeTinifyMock, mockUI, setEnv, cleanDir, tempDir } from "./helpers";
+import {
+  cleanDir,
+  imageFile,
+  IS_ROOT,
+  IS_WINDOWS,
+  makeTinifyMock,
+  mockUI,
+  setEnv,
+  tempDir,
+} from "./helpers";
 
 // compress.ts holds on to this object; tests swap fresh mocks into it.
 const tinifyMock = makeTinifyMock();
@@ -283,7 +292,8 @@ describe("local destination is checked before anything is uploaded", () => {
     expect(readFileSync(out, "utf-8")).toBe("not a folder");
   });
 
-  test.skipIf(process.getuid?.() === 0)("--output folder isn't writable → CliError", async () => {
+  // Windows ignores the read-only flag on folders; tests/e2e denies writes with an ACL there.
+  test.skipIf(IS_ROOT || IS_WINDOWS)("--output folder isn't writable → CliError", async () => {
     const out = join(dir, "locked");
     mkdirSync(out);
     chmodSync(out, 0o500);
@@ -312,7 +322,7 @@ describe("local destination is checked before anything is uploaded", () => {
     expect(results.map((r) => r.relativePath)).toEqual(["b.png"]);
   });
 
-  test.skipIf(process.getuid?.() === 0)(
+  test.skipIf(IS_ROOT)(
     "a write-protected input is refused before its upload, and left unchanged",
     async () => {
       const photo = imageFile(dir, "photo.png", 100);
@@ -331,7 +341,7 @@ describe("local destination is checked before anything is uploaded", () => {
     },
   );
 
-  test.skipIf(process.getuid?.() === 0)(
+  test.skipIf(IS_ROOT || IS_WINDOWS)(
     "a folder that won't take results stops the run before anything is uploaded",
     async () => {
       const locked = join(dir, "locked");

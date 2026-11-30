@@ -16,7 +16,7 @@ import { join } from "node:path";
 
 import { FolderNotWritableError } from "../src/errors";
 import { writeFileAtomic } from "../src/write-file";
-import { cleanDir, tempDir } from "./helpers";
+import { cleanDir, IS_ROOT, IS_WINDOWS, tempDir } from "./helpers";
 
 const mode = (path: string) => statSync(path).mode & 0o777;
 
@@ -36,7 +36,8 @@ describe("writeFileAtomic", () => {
     expect(readFileSync(path, "utf-8")).toBe("hello");
   });
 
-  test("replaces an existing file, keeping its permissions", async () => {
+  // Windows has no mode bits beyond read-only; tests/e2e covers it there.
+  test.skipIf(IS_WINDOWS)("replaces an existing file, keeping its permissions", async () => {
     const path = join(dir, "img.png");
     writeFileSync(path, "old");
     chmodSync(path, 0o640);
@@ -45,7 +46,7 @@ describe("writeFileAtomic", () => {
     expect(mode(path)).toBe(0o640);
   });
 
-  test("an explicit mode wins over the existing permissions", async () => {
+  test.skipIf(IS_WINDOWS)("an explicit mode wins over the existing permissions", async () => {
     const path = join(dir, "secret.json");
     writeFileSync(path, "old");
     chmodSync(path, 0o644);
@@ -136,7 +137,8 @@ describe("writeFileAtomic", () => {
     },
   );
 
-  test.skipIf(process.getuid?.() === 0)(
+  // Windows ignores the read-only flag on folders; tests/e2e denies writes with an ACL there.
+  test.skipIf(IS_ROOT || IS_WINDOWS)(
     "a folder that won't take the temp file is refused, and the file left unchanged",
     async () => {
       const sub = join(dir, "locked");
@@ -155,7 +157,7 @@ describe("writeFileAtomic", () => {
     },
   );
 
-  test.skipIf(process.getuid?.() === 0)(
+  test.skipIf(IS_ROOT)(
     "a write-protected file is refused and left unchanged, as a plain write would",
     async () => {
       const path = join(dir, "img.png");
