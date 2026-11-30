@@ -29,14 +29,18 @@ interface CommandLine {
   windowsVerbatimArguments?: boolean;
 }
 
+const quoteForCmd = (part: string) => `"${part.replace(/(\\+)$/, "$1$1")}"`;
+
 /**
  * How to start `command`. On Windows a .cmd file (npm's shims, and npm itself) runs only
  * through cmd.exe, which parses its own command line: every part is double-quoted, and
- * the whole line passed verbatim, as a shell would start it.
+ * the whole line passed verbatim, as a shell would start it. Node then splits the line by
+ * the Windows rules, where backslashes before a quote escape it, so trailing ones are
+ * doubled: "out\\" is the argument out\.
  */
 function commandLine(command: string, args: readonly string[]): CommandLine {
   if (IS_WINDOWS && /\.cmd$/i.test(command)) {
-    const line = [command, ...args].map((part) => `"${part}"`).join(" ");
+    const line = [command, ...args].map(quoteForCmd).join(" ");
     return { cmd: ["cmd.exe", "/d", "/s", "/c", `"${line}"`], windowsVerbatimArguments: true };
   }
   return { cmd: [command, ...args] };
