@@ -530,6 +530,34 @@ describe("a result that isn't smaller", () => {
     }
   });
 
+  test.each([
+    ["photo.jpg", { convert: "jpeg" }, "image/jpeg"],
+    ["photo.webp", { convert: "webp" }, "image/webp"],
+    ["photo.jpg", { convert: "best" }, "image/jpeg"],
+  ] as const)(
+    "%s with %o: converting to its own format keeps the original",
+    async (name, flags, type) => {
+      const photo = imageFile(dir, name, 1000);
+      larger();
+      t.result.mediaType.mockImplementation(async () => type);
+      const { results } = await compressFiles([photo], opts(flags));
+      expect(readFileSync(photo.filePath)).toEqual(Buffer.alloc(1000));
+      expect(results[0]).toMatchObject({ unchanged: true });
+    },
+  );
+
+  test("own format with --resize: written even when larger", async () => {
+    const photo = imageFile(dir, "photo.jpg", 1000);
+    larger();
+    t.result.mediaType.mockImplementation(async () => "image/jpeg");
+    const { results } = await compressFiles(
+      [photo],
+      opts({ convert: "jpeg", resize: { method: "fit", width: 100, height: 100 } }),
+    );
+    expect(readFileSync(photo.filePath).length).toBe(1200);
+    expect(results[0]!.unchanged).toBeUndefined();
+  });
+
   test("in place: nothing is written; bytes, inode and mtime unchanged", async () => {
     const photo = imageFile(dir, "photo.png", 1000);
     const before = statSync(photo.filePath);

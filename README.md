@@ -159,7 +159,7 @@ That gives you `photo.png` (unchanged) and `photo.webp` (compressed).
 | `jxl`  | JPEG XL                             |
 | `jpeg` | JPEG                                |
 
-A converted JPEG is named `.jpg`. Converting a `.jpg` or `.jpeg` file to JPEG compresses it in place under its own name.
+A converted JPEG is named `.jpg`. Converting a `.jpg` or `.jpeg` file to JPEG compresses it in place under its own name. Converting to the format a file already has works like compressing: if the result isn't smaller, the original stays.
 
 With `best`, Tinify compresses to every format it supports and keeps only the smallest, so the extension you get depends on the image. Flat graphics usually land on WebP; photos often land on AVIF or JPEG XL. Don't rely on the output extension being stable across files — read it from the JSON if you need it.
 

@@ -315,7 +315,13 @@ async function compressFile(
   // Once the write starts, nothing but the write is left, and an interrupted run waits
   // for it: no image is left half-written. Before that, an interruption drops the result.
   if (options.signal?.aborted) throw new InterruptedError();
-  const unchanged = !options.convert && !options.resize && size >= input.size;
+  // Converting to the format the file already has works like compressing.
+  const sameFormat =
+    !options.convert ||
+    (options.convert === "best"
+      ? type === input.type
+      : convertMime(options.convert) === input.type);
+  const unchanged = !options.resize && sameFormat && size >= input.size;
   if (unchanged) {
     // Not smaller: the original stays. In place that means writing nothing; elsewhere
     // the new file is a copy of the original.

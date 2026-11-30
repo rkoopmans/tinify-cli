@@ -528,4 +528,61 @@ describe.each(BUILDS)("%s", (build) => {
       expect(parseReport(stdout).results[0]?.output).toMatchObject({ width: null, height: null });
     });
   });
+
+  describe("results that aren't smaller", () => {
+    test("in place: the image stays as it is, reported unchanged", async () => {
+      const s = e().sandbox();
+      const a = writeImage(s.path("a.png"));
+      const before = readFileSync(a);
+      const mtime = statSync(a).mtimeMs;
+      e().api.shape("a.png", { larger: true });
+      const { code, stdout } = await s.tinify([a]);
+      expect(code).toBe(0);
+      expect(readFileSync(a)).toEqual(before);
+      expect(statSync(a).mtimeMs).toBe(mtime);
+      expect(parseReport(stdout).results[0]).toMatchObject({
+        unchanged: true,
+        output: { size: before.length },
+      });
+    });
+
+    test("--output: a copy of the original goes there", async () => {
+      const s = e().sandbox();
+      const a = writeImage(s.path("a.png"));
+      e().api.shape("a.png", { larger: true });
+      expect((await s.tinify([a, `--output=${s.path("out")}`])).code).toBe(0);
+      expect(readFileSync(s.path("out", "a.png"))).toEqual(readFileSync(a));
+    });
+
+    test("--convert to another format: written even though larger", async () => {
+      const s = e().sandbox();
+      const a = writeImage(s.path("a.png"));
+      e().api.shape("a.png", { larger: true });
+      expect((await s.tinify([a, "--convert=webp"])).code).toBe(0);
+      expectResult(s.path("a.webp"), "a.png", "image/webp");
+    });
+
+    test.each([
+      ["a.jpg", ["--convert=jpeg"]],
+      ["b.webp", ["--convert=webp"]],
+      ["c.jpg", ["--convert=best"]],
+    ])("%s %p, to its own format: the original stays", async (name, flags) => {
+      const s = e().sandbox();
+      const p = writeImage(s.path(name));
+      const before = readFileSync(p);
+      e().api.shape(name, { larger: true, best: "jpeg" });
+      const { code, stdout } = await s.tinify([p, ...flags]);
+      expect(code).toBe(0);
+      expect(readFileSync(p)).toEqual(before);
+      expect(parseReport(stdout).results[0]).toMatchObject({ unchanged: true });
+    });
+
+    test("own format with --resize: written even though larger", async () => {
+      const s = e().sandbox();
+      const p = writeImage(s.path("a.jpg"));
+      e().api.shape("a.jpg", { larger: true });
+      expect((await s.tinify([p, "--convert=jpeg", "--resize=100x"])).code).toBe(0);
+      expect(markerAt(p)).toMatchObject({ gen: 1 });
+    });
+  });
 });
