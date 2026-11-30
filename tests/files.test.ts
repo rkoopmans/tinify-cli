@@ -81,7 +81,7 @@ describe("resolveFiles", () => {
 
   test("a folder and a symlink to it list each image once, as first reached", async () => {
     const a = touchFile(dir, "photos/a.png");
-    symlinkSync(join(dir, "photos"), join(dir, "photos-link"));
+    symlinkSync(join(dir, "photos"), join(dir, "photos-link"), "dir");
 
     const files = await resolveFiles([join(dir, "photos"), join(dir, "photos-link")], warn);
     expect(files).toEqual([{ filePath: a, relativePath: "a.png" }]);
@@ -89,7 +89,7 @@ describe("resolveFiles", () => {
 
   test("an image and a symlink to it in one folder are listed once", async () => {
     const a = touchFile(dir, "photos/a.png");
-    symlinkSync(a, join(dir, "photos", "b.png"));
+    symlinkSync(a, join(dir, "photos", "b.png"), "file");
 
     expect(await resolveFiles([join(dir, "photos")], warn)).toHaveLength(1);
     expect(await resolveFiles([join(dir, "photos", "b.png"), a], warn)).toHaveLength(1);
@@ -114,7 +114,7 @@ describe("resolveFiles", () => {
     test("also when --output names it through a symlink or a relative path", async () => {
       touchFile(dir, "photos/a.png");
       touchFile(dir, "photos/min/a.png");
-      symlinkSync(join(dir, "photos", "min"), join(dir, "link"));
+      symlinkSync(join(dir, "photos", "min"), join(dir, "link"), "dir");
       const viaLink = await resolveFiles([join(dir, "photos")], warn, {
         outputDir: join(dir, "link"),
       });

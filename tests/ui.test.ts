@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { join } from "node:path";
 
-import { clackMock, resetClackMock, silenceConsole } from "./helpers";
+import { clackMock, IS_WINDOWS, resetClackMock, silenceConsole } from "./helpers";
 
 mock.module("@clack/prompts", () => clackMock);
 
@@ -379,22 +379,26 @@ describe("TUI mode", () => {
     }
   });
 
-  test("after TUI start, a real SIGINT still reaches the remaining listener", async () => {
-    // Bun resets the OS handler when any SIGINT listener is removed, even with others
-    // left: without re-arming, this SIGINT would kill the test process (exit 130).
-    const remaining = mock(() => {});
-    process.on("SIGINT", remaining);
-    barStartDoes(() => process.on("SIGINT", barOwn));
-    try {
-      createUI("tui", { progress: true }).start(3);
-      process.kill(process.pid, "SIGINT");
-      await Bun.sleep(50);
-      expect(remaining).toHaveBeenCalledTimes(1);
-    } finally {
-      process.removeListener("SIGINT", barOwn);
-      process.removeListener("SIGINT", remaining);
-    }
-  });
+  // On Windows, process.kill ends the process: it can't send itself a signal.
+  test.skipIf(IS_WINDOWS)(
+    "after TUI start, a real SIGINT still reaches the remaining listener",
+    async () => {
+      // Bun resets the OS handler when any SIGINT listener is removed, even with others
+      // left: without re-arming, this SIGINT would kill the test process (exit 130).
+      const remaining = mock(() => {});
+      process.on("SIGINT", remaining);
+      barStartDoes(() => process.on("SIGINT", barOwn));
+      try {
+        createUI("tui", { progress: true }).start(3);
+        process.kill(process.pid, "SIGINT");
+        await Bun.sleep(50);
+        expect(remaining).toHaveBeenCalledTimes(1);
+      } finally {
+        process.removeListener("SIGINT", barOwn);
+        process.removeListener("SIGINT", remaining);
+      }
+    },
+  );
 
   test("TUI start gives Ctrl-C back to the terminal: normal mode, no keypress handling", () => {
     // In raw mode, Ctrl-C is a key, not SIGINT, and the bar's keypress listener exits at once.

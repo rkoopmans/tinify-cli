@@ -28,8 +28,6 @@ import { cleanDir, IS_ROOT, IS_WINDOWS, tempDir } from "./helpers";
 
 const mode = (path: string) => statSync(path).mode & 0o777;
 
-const root = process.getuid?.() === 0;
-
 /** Spies on open and rename, recording the order of sync, close and rename calls. */
 function recordCalls(): { calls: string[]; restore: () => void } {
   const calls: string[] = [];
@@ -112,7 +110,7 @@ describe("writeFileAtomic", () => {
     const target = join(dir, "real.png");
     const link = join(dir, "link.png");
     writeFileSync(target, "old");
-    symlinkSync(target, link);
+    symlinkSync(target, link, "file");
     await writeFileAtomic(link, "new");
     expect(lstatSync(link).isSymbolicLink()).toBe(true);
     expect(readFileSync(target, "utf-8")).toBe("new");
@@ -195,13 +193,14 @@ describe("writeInPlace", () => {
     const target = join(dir, "real.png");
     const link = join(dir, "link.png");
     writeFileSync(target, "old");
-    symlinkSync(target, link);
+    symlinkSync(target, link, "file");
     await writeInPlace(link, Buffer.from("new"));
     expect(lstatSync(link).isSymbolicLink()).toBe(true);
     expect(readFileSync(target, "utf-8")).toBe("new");
   });
 
-  test("keeps the permissions", async () => {
+  // Windows has no mode bits beyond read-only.
+  test.skipIf(IS_WINDOWS)("keeps the permissions", async () => {
     const a = join(dir, "a.png");
     writeFileSync(a, "old");
     chmodSync(a, 0o640);
@@ -209,14 +208,14 @@ describe("writeInPlace", () => {
     expect(mode(a)).toBe(0o640);
   });
 
-  test.skipIf(root)(
-    "a write-protected file is refused with EACCES and left unchanged",
+  test.skipIf(IS_ROOT)(
+    "a write-protected file is refused (EACCES, or EPERM on Windows) and left unchanged",
     async () => {
       const a = join(dir, "a.png");
       writeFileSync(a, "old");
       chmodSync(a, 0o444);
       const err = await writeInPlace(a, Buffer.from("new")).catch((e) => e);
-      expect(err.code).toBe("EACCES");
+      expect(err.code).toBe(IS_WINDOWS ? "EPERM" : "EACCES");
       expect(err).not.toBeInstanceOf(PartialWriteError);
       expect(readFileSync(a, "utf-8")).toBe("old");
     },
@@ -372,7 +371,8 @@ describe("checkFolderWritable", () => {
     expect(err.code).toBe("ENOTDIR");
   });
 
-  test.skipIf(root)("a 0555 folder is a FolderNotWritableError", async () => {
+  // Windows ignores the read-only flag on folders; tests/e2e denies writes with an ACL there.
+  test.skipIf(IS_ROOT || IS_WINDOWS)("a 0555 folder is a FolderNotWritableError", async () => {
     const p = join(dir, "locked");
     mkdirSync(p);
     chmodSync(p, 0o555);

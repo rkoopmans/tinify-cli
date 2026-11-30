@@ -35,8 +35,6 @@ import { parseOutputTarget } from "../src/output";
 
 const { AccountError, ClientError, ConnectionError } = tinifyMock.default;
 
-const root = process.getuid?.() === 0;
-
 /** Whether the temp folder's file system treats Photo and photo as one name. */
 const caseInsensitive = (() => {
   const probe = tempDir();
@@ -222,7 +220,7 @@ describe("only the input itself is ever replaced", () => {
     async (dryRun) => {
       const photo = imageFile(dir, "photo.png");
       const webp = join(dir, "photo.webp");
-      symlinkSync(join(dir, "gone.webp"), webp);
+      symlinkSync(join(dir, "gone.webp"), webp, "file");
 
       const { results, failures } = await compressFiles([photo], opts({ convert: "webp", dryRun }));
 
@@ -278,7 +276,7 @@ describe("only the input itself is ever replaced", () => {
   test("an input reached through a symlink is written in place: the target gets the result", async () => {
     const real = imageFile(dir, "real.png", 5000);
     const link = join(dir, "link.png");
-    symlinkSync(real.filePath, link);
+    symlinkSync(real.filePath, link, "file");
 
     const { failures } = await compressFiles(
       [{ filePath: link, relativePath: "link.png" }],
@@ -293,7 +291,7 @@ describe("only the input itself is ever replaced", () => {
   test("--output naming the input's folder through a symlink replaces the input, as in place", async () => {
     const photo = imageFile(join(dir, "in"), "photo.png", 5000);
     const alias = join(dir, "alias");
-    symlinkSync(join(dir, "in"), alias);
+    symlinkSync(join(dir, "in"), alias, "dir");
 
     const { failures } = await compressFiles([photo], opts({ output: alias }));
 
@@ -344,33 +342,40 @@ describe("writing the result", () => {
     expect(readFileSync(webp, "utf-8")).toBe("someone else's");
   });
 
-  test.skipIf(root)("a writable image in a read-only folder is compressed in place", async () => {
-    const locked = join(dir, "locked");
-    const photo = imageFile(locked, "photo.png", 5000);
-    chmodSync(locked, 0o555);
-    try {
-      const { failures } = await compressFiles([photo], opts());
-      expect(failures).toEqual([]);
-      expect(readFileSync(photo.filePath).length).toBe(1000);
-    } finally {
-      chmodSync(locked, 0o755);
-    }
-  });
+  // Windows ignores the read-only flag on folders; tests/e2e denies writes with an ACL there.
+  test.skipIf(IS_ROOT || IS_WINDOWS)(
+    "a writable image in a read-only folder is compressed in place",
+    async () => {
+      const locked = join(dir, "locked");
+      const photo = imageFile(locked, "photo.png", 5000);
+      chmodSync(locked, 0o555);
+      try {
+        const { failures } = await compressFiles([photo], opts());
+        expect(failures).toEqual([]);
+        expect(readFileSync(photo.filePath).length).toBe(1000);
+      } finally {
+        chmodSync(locked, 0o755);
+      }
+    },
+  );
 
-  test.skipIf(root)("--convert=best into a read-only folder fails before any upload", async () => {
-    const locked = join(dir, "locked");
-    const photo = imageFile(locked, "photo.png");
-    chmodSync(locked, 0o555);
-    try {
-      const { failures } = await compressFiles([photo], opts({ convert: "best" }));
-      expect(t.default.fromFile).not.toHaveBeenCalled();
-      expect(failures[0]!.message).toBe(`the folder ${locked} is not writable (EACCES)`);
-    } finally {
-      chmodSync(locked, 0o755);
-    }
-  });
+  test.skipIf(IS_ROOT || IS_WINDOWS)(
+    "--convert=best into a read-only folder fails before any upload",
+    async () => {
+      const locked = join(dir, "locked");
+      const photo = imageFile(locked, "photo.png");
+      chmodSync(locked, 0o555);
+      try {
+        const { failures } = await compressFiles([photo], opts({ convert: "best" }));
+        expect(t.default.fromFile).not.toHaveBeenCalled();
+        expect(failures[0]!.message).toBe(`the folder ${locked} is not writable (EACCES)`);
+      } finally {
+        chmodSync(locked, 0o755);
+      }
+    },
+  );
 
-  test.skipIf(root)(
+  test.skipIf(IS_ROOT || IS_WINDOWS)(
     "a folder that won't take results fails only the images going there",
     async () => {
       const locked = join(dir, "locked");
@@ -418,26 +423,34 @@ describe("writing the result", () => {
     }
   });
 
-  test("a 255-byte name is compressed in place; a 254-byte .png converts to a 255-byte .webp", async () => {
-    const long = imageFile(dir, `${"a".repeat(251)}.png`, 5000);
-    const inPlace = await compressFiles([long], opts());
-    expect(inPlace.failures).toEqual([]);
-    expect(readFileSync(long.filePath).length).toBe(1000);
+  // Linux and macOS allow 255 bytes per name; Windows counts UTF-16 units, and its paths
+  // have limits of their own. tests/e2e covers long paths there.
+  test.skipIf(IS_WINDOWS)(
+    "a 255-byte name is compressed in place; a 254-byte .png converts to a 255-byte .webp",
+    async () => {
+      const long = imageFile(dir, `${"a".repeat(251)}.png`, 5000);
+      const inPlace = await compressFiles([long], opts());
+      expect(inPlace.failures).toEqual([]);
+      expect(readFileSync(long.filePath).length).toBe(1000);
 
-    const name = `${"b".repeat(250)}.png`;
-    const converted = await compressFiles([imageFile(dir, name)], opts({ convert: "webp" }));
-    expect(converted.failures).toEqual([]);
-    expect(existsSync(join(dir, `${"b".repeat(250)}.webp`))).toBe(true);
-  });
+      const name = `${"b".repeat(250)}.png`;
+      const converted = await compressFiles([imageFile(dir, name)], opts({ convert: "webp" }));
+      expect(converted.failures).toEqual([]);
+      expect(existsSync(join(dir, `${"b".repeat(250)}.webp`))).toBe(true);
+    },
+  );
 
-  test("a converted name longer than the file system allows fails before the upload", async () => {
-    const photo = imageFile(dir, `${"c".repeat(251)}.png`);
+  test.skipIf(IS_WINDOWS)(
+    "a converted name longer than the file system allows fails before the upload",
+    async () => {
+      const photo = imageFile(dir, `${"c".repeat(251)}.png`);
 
-    const { failures } = await compressFiles([photo], opts({ convert: "webp" }));
+      const { failures } = await compressFiles([photo], opts({ convert: "webp" }));
 
-    expect(t.default.fromFile).not.toHaveBeenCalled();
-    expect(failures[0]!.message).toContain("ENAMETOOLONG");
-  });
+      expect(t.default.fromFile).not.toHaveBeenCalled();
+      expect(failures[0]!.message).toContain("ENAMETOOLONG");
+    },
+  );
 
   test.skipIf(!caseInsensitive)(
     "Photo.png and photo.jpg to webp on a case-insensitive disk: one result, one 'already exists'",
@@ -577,7 +590,8 @@ describe("dry run", () => {
     expect(t.default.fromFile).not.toHaveBeenCalled();
   });
 
-  test.skipIf(root)("reports a folder that won't take results", async () => {
+  // Windows ignores the read-only flag on folders; tests/e2e denies writes with an ACL there.
+  test.skipIf(IS_ROOT || IS_WINDOWS)("reports a folder that won't take results", async () => {
     const locked = join(dir, "locked");
     const photo = imageFile(locked, "photo.png");
     chmodSync(locked, 0o555);
@@ -594,14 +608,15 @@ describe("dry run", () => {
     }
   });
 
-  test.skipIf(root)("reports a write-protected input", async () => {
+  test.skipIf(IS_ROOT)("reports a write-protected input", async () => {
     const photo = imageFile(dir, "photo.png");
     chmodSync(photo.filePath, 0o444);
 
     const { results, failures } = await compressFiles([photo], opts({ dryRun: true }));
 
     expect(results).toEqual([]);
-    expect(failures[0]!.message).toContain("is not writable (EACCES)");
+    // Windows refuses a read-only file with EPERM.
+    expect(failures[0]!.message).toContain(`is not writable (${IS_WINDOWS ? "EPERM" : "EACCES"})`);
   });
 
   test("reports a subfolder blocked by a file", async () => {
@@ -618,7 +633,9 @@ describe("dry run", () => {
 
     expect(results).toEqual([]);
     expect(failures.map((f) => f.path)).toEqual(["sub/a.png"]);
-    expect(failures[0]!.message).toContain("ENOTDIR");
+    // Linux and macOS refuse the path itself (ENOTDIR); Windows calls it missing, and then
+    // its folder is found to be a file.
+    expect(failures[0]!.message).toMatch(/ENOTDIR|sub is not a folder/);
   });
 });
 
