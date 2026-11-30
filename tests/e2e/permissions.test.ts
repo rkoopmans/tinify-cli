@@ -6,7 +6,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { BUILDS } from "./harness";
+import { BUILDS, parseReport } from "./harness";
 import { readMarker, writeImage } from "./images";
 import { checkedRun, knownBug, setupOnce } from "./known-bug";
 import { CAN_TEST_ACLS, hasDenyEntry, IS_ROOT, IS_WINDOWS, isWriteBlocked, protect } from "./os";
@@ -132,6 +132,67 @@ describe.each(BUILDS)("%s", (build) => {
       expect(v.uploads).toBe(0);
       expect(v.code).toBe(1);
     });
+  });
+
+  test.skipIf(IS_ROOT || IS_WINDOWS)(
+    "--convert into a read-only subfolder fails only its images, before their upload",
+    async () => {
+      const s = e().sandbox();
+      const root = s.path("root");
+      writeImage(join(root, "a.png"));
+      writeImage(join(root, "ro", "b.png"));
+      const undo = protectChecked(join(root, "ro"), "mode");
+      try {
+        const { code, stdout } = await s.tinify([root, "--convert=webp"]);
+        expect(code).toBe(1);
+        const { failures } = parseReport(stdout);
+        expect(failures?.map((f) => f.path)).toEqual([join("ro", "b.png")]);
+        expect(failures?.[0]?.message).toContain("is not writable");
+        expect(
+          e()
+            .api.uploads()
+            .map((r) => r.inputId),
+        ).toEqual(["a.png"]);
+        expect(isResult(join(root, "a.webp"))).toBe(true);
+      } finally {
+        undo();
+      }
+    },
+  );
+
+  describe.skipIf(!CAN_TEST_ACLS)("a denied subfolder under --convert", () => {
+    const setup = setupOnce(async () => {
+      const s = e().sandbox();
+      const root = s.path("root");
+      writeImage(join(root, "a.png"));
+      writeImage(join(root, "ro", "b.png"));
+      const undo = protectChecked(join(root, "ro"), "acl");
+      try {
+        const { code, stdout } = await s.tinify([root, "--convert=webp"]);
+        return {
+          code,
+          failures: parseReport(stdout).failures,
+          ids: e()
+            .api.uploads()
+            .map((r) => r.inputId),
+        };
+      } finally {
+        undo();
+      }
+    });
+    knownBug(
+      "access(W_OK) ignores ACLs",
+      ["win32"],
+      "fails only its images, before their upload",
+      () => {
+        const v = setup.get();
+        if (!v) return;
+        expect(v.code).toBe(1);
+        expect(v.failures?.map((f) => f.path)).toEqual([join("ro", "b.png")]);
+        expect(v.failures?.[0]?.message).toContain("is not writable");
+        expect(v.ids).toEqual(["a.png"]);
+      },
+    );
   });
 
   // On Windows the folder is protected with an ACL, which an elevated process can bypass.

@@ -6,6 +6,7 @@ import { describe, expect, test } from "bun:test";
 import {
   chmodSync,
   existsSync,
+  linkSync,
   lstatSync,
   readdirSync,
   readFileSync,
@@ -26,7 +27,7 @@ import {
 } from "./images";
 import { checkedRun, knownBug, setupOnce } from "./known-bug";
 import { IS_ROOT, IS_WINDOWS, OS } from "./os";
-import { useE2E } from "./setup";
+import { type Sandbox, useE2E } from "./setup";
 
 const markerAt = (path: string) => readMarker(readFileSync(path));
 
@@ -141,6 +142,17 @@ describe.each(BUILDS)("%s", (build) => {
   });
 
   describe("in place", () => {
+    test("the inode is kept: a hard link sees the result", async () => {
+      const s = e().sandbox();
+      const a = writeImage(s.path("a.png"));
+      const keep = s.path("keep.png");
+      linkSync(a, keep);
+      const ino = statSync(a, { bigint: true }).ino;
+      expect((await s.tinify([a])).code).toBe(0);
+      expect(statSync(a, { bigint: true }).ino).toBe(ino);
+      expectResult(keep, "a.png", "image/png");
+    });
+
     test.skipIf(IS_WINDOWS)("a 0600 image's new files are 0600 too", async () => {
       const s = e().sandbox();
       const a = writeImage(s.path("a.png"));
@@ -197,6 +209,27 @@ describe.each(BUILDS)("%s", (build) => {
   });
 
   describe("--output", () => {
+    test.each([
+      ["--convert=webp", (s: Sandbox) => s.path("a.webp")],
+      ["--output", (s: Sandbox) => s.path("out", "a.png")],
+    ] as const)(
+      "a result's file created during the upload (%s) is refused, and that file kept",
+      async (how, target) => {
+        const s = e().sandbox();
+        const a = writeImage(s.path("a.png"));
+        const hold = e().api.hold("a.png");
+        const flag = how === "--output" ? `--output=${s.path("out")}` : how;
+        const run = s.tinify([a, flag]);
+        await hold.arrived;
+        writeFileSync(target(s), "someone else's");
+        hold.release();
+        const { code, stdout } = await run;
+        expect(code).toBe(1);
+        expect(parseReport(stdout).failures?.[0]?.message).toContain("already exists");
+        expect(readFileSync(target(s), "utf8")).toBe("someone else's");
+      },
+    );
+
     test("a subfolder named before its folder keeps its place under --output", async () => {
       const s = e().sandbox();
       writeImage(s.path("images", "icons", "logo.png"), "png", "icons/logo.png");

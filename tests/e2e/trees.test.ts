@@ -139,6 +139,17 @@ describe.each(BUILDS)("%s", (build) => {
     expect(uploads()).toBe(1);
   });
 
+  test("an image and a symlink to it in one folder: uploaded once", async () => {
+    const s = e().sandbox();
+    const root = s.path("root");
+    buildTree(root, {
+      "a.png": image(),
+      "link.png": { kind: "symlink", target: "a.png", type: "file" },
+    });
+    expect((await s.tinify([root])).code).toBe(0);
+    expect(uploads()).toBe(1);
+  });
+
   test("a symlink to its own folder ends the walk", async () => {
     const s = e().sandbox();
     const root = s.path("root");
