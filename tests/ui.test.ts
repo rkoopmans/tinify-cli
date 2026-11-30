@@ -317,10 +317,11 @@ function failureOf(path: string): FileFailure {
 const writeError = (code: string) => Object.assign(new Error(`write ${code}`), { code });
 
 describe("ignoreBrokenPipe", () => {
-  test("a reader that went away (EPIPE) is not an error", () => {
+  // EOF is how libuv reports a closed pipe on Windows (ERROR_BROKEN_PIPE).
+  test.each(["EPIPE", "EOF"])("a reader that went away (%s) is not an error", (code) => {
     const stream = new EventEmitter();
     ignoreBrokenPipe(stream);
-    expect(() => stream.emit("error", writeError("EPIPE"))).not.toThrow();
+    expect(() => stream.emit("error", writeError(code))).not.toThrow();
   });
 
   test("other write errors still are", () => {

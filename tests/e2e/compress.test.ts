@@ -330,7 +330,7 @@ describe.each(BUILDS)("%s", (build) => {
           closeStdoutEarly: true,
         },
       );
-      expect(stderr).not.toContain("EPIPE");
+      expect(stderr).toBe("");
       expect(code).toBe(0);
     });
 

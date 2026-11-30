@@ -25,12 +25,13 @@ export function isTTY(): boolean {
 
 /**
  * A reader that stops early (`tinify dir | head`) closes the pipe, and the next write to it
- * fails with EPIPE. The rest of the output has nowhere to go; that isn't an error, and the
- * run's own exit code stands. Other write errors are thrown as before.
+ * fails with EPIPE (or EOF on Windows, where libuv reports a closed pipe that way). The rest
+ * of the output has nowhere to go; that isn't an error, and the run's own exit code stands.
+ * Other write errors are thrown as before.
  */
 export function ignoreBrokenPipe(stream: NodeJS.EventEmitter): void {
   stream.on("error", (err: NodeJS.ErrnoException) => {
-    if (err.code !== "EPIPE") throw err;
+    if (err.code !== "EPIPE" && err.code !== "EOF") throw err;
   });
 }
 
