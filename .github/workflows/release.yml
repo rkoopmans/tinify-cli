@@ -11,7 +11,8 @@ name: Release
 #
 # Run it by hand with a release's tag to build and publish that release again, for example
 # after a failed upload or publish. What is already published is kept: only missing
-# binaries are uploaded, and SHA256SUMS is made from the binaries on the release.
+# binaries are uploaded, replacing what a failed upload left behind, and SHA256SUMS is
+# made from the binaries on the release.
 
 on:
   push:
@@ -144,22 +145,37 @@ jobs:
           TAG: ${{ needs.build.outputs.tag }}
         run: |
           set -euo pipefail
-          published=$(gh release view "$TAG" --json assets --jq '.assets[].name' --repo "$GITHUB_REPOSITORY")
+          # The names of the release's assets whose state matches the jq condition $1.
+          assets() {
+            gh release view "$TAG" --json assets --jq ".assets[] | select($1) | .name" --repo "$GITHUB_REPOSITORY"
+          }
+          # Only a fully uploaded asset is published. A failed upload can leave its asset
+          # behind in another state ("starter"): that one is deleted and uploaded again.
+          published=$(assets '.state == "uploaded"')
+          unfinished=$(assets '.state != "uploaded"')
           has() { grep -qxF "$1" <<<"$published"; }
+          upload() {
+            local name
+            name=$(basename "$1")
+            if grep -qxF "$name" <<<"$unfinished"; then
+              gh release delete-asset "$TAG" "$name" --yes --repo "$GITHUB_REPOSITORY"
+            fi
+            gh release upload "$TAG" "$1" --repo "$GITHUB_REPOSITORY"
+          }
           missing=()
           for bin in dist/tinify-*; do
-            has "$(basename "$bin")" || missing+=("$bin")
+            has "$(basename "$bin")" || missing+=("$(basename "$bin")")
           done
           if has SHA256SUMS && [ ${#missing[@]} -gt 0 ]; then
-            echo "::error::SHA256SUMS is published but ${missing[*]} aren't. Delete SHA256SUMS from the release to rebuild it."
+            echo "::error::SHA256SUMS is published but these binaries are missing from the release: ${missing[*]}. Delete SHA256SUMS from the release to rebuild it."
             exit 1
           fi
-          for bin in "${missing[@]}"; do gh release upload "$TAG" "$bin" --repo "$GITHUB_REPOSITORY"; done
+          for name in "${missing[@]}"; do upload "dist/$name"; done
           if ! has SHA256SUMS; then
             mkdir published
             gh release download "$TAG" --pattern 'tinify-*' --dir published --repo "$GITHUB_REPOSITORY"
             (cd published && sha256sum tinify-* > SHA256SUMS)
-            gh release upload "$TAG" published/SHA256SUMS --repo "$GITHUB_REPOSITORY"
+            upload published/SHA256SUMS
           fi
 
   npm:
