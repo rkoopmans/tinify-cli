@@ -173,7 +173,11 @@ const defaultDeps: Deps = {
   isTTY,
 };
 
-/** Ctrl-C, a plain `kill`, and a closed terminal. */
+/**
+ * Ctrl-C, a plain `kill`, and a closed terminal. On Windows, Ctrl-C arrives as SIGINT and
+ * closing the console as SIGHUP; SIGTERM never comes: `taskkill /F` and Stop-Process end
+ * a process at once, without a signal.
+ */
 const STOP_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 
 /**
@@ -294,13 +298,16 @@ export async function run(argv: string[], deps: Deps = defaultDeps): Promise<num
  * ends killed by that signal, so a shell loop around tinify stops too: bash only stops
  * a loop when the child died from SIGINT. `process.exit` is the fallback when the
  * signal is ignored (PID 1 in a container), and also ends uploads still in flight.
+ * Windows has no such ending: sending itself the signal would end tinify with exit code
+ * 1, or throw for SIGHUP. There, the code (128 + the signal's number) is the ending.
  */
 function exit(code: number): void {
+  process.exitCode = code; // if the process ends before the flush is reported
   let pending = 2;
   const flushed = () => {
     if (--pending > 0) return;
     const signal = STOP_SIGNALS.find((s) => code === 128 + constants.signals[s]);
-    if (signal) {
+    if (signal && process.platform !== "win32") {
       process.removeAllListeners(signal);
       process.kill(process.pid, signal);
     }
