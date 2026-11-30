@@ -206,9 +206,11 @@ describe.each(BUILDS)("%s", (build) => {
         // Both in flight together, if the CLI lets them be.
         await Promise.race([Promise.all(holds.map((h) => h.arrived)), Bun.sleep(3000)]);
         for (const hold of holds) hold.release();
+        // Fixed: the second is refused. Today both are written to one file at the same
+        // moment, which Windows may refuse for one of them.
         const report = checkedRun(await run, {
           codes: [0, 1],
-          known: /output collision|already exists/,
+          known: /output collision|already exists|EPERM|EACCES|EBUSY/,
         });
         if (report.results.length === 0) throw new Error("no result was written");
         return { report, uploads: api.uploads().length };
