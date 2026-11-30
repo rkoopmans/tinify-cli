@@ -39,7 +39,7 @@ Options:
   --dry-run         Show what would be done, without an API key or API calls
   --json            Force JSON output (default in non-TTY)
   --no-progress     Disable progress bar
-  --verbose, -v     Show detailed output
+  --verbose, -v     Show each step as it happens, without the progress bar
   --version, -V     Show version
   --help, -h        Show this help
   --                Treat everything after this as a file
