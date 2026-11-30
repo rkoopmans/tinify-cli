@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { mkdirSync, symlinkSync } from "node:fs";
+import * as fsp from "node:fs/promises";
 import { join } from "node:path";
 
 import { CliError } from "../src/errors";
@@ -132,4 +133,23 @@ describe("resolveFiles", () => {
       expect(files.map((f) => f.relativePath)).toEqual(["a.png"]);
     });
   });
+
+  test("a folder with 700,000 images is walked", async () => {
+    mkdirSync(join(dir, "big"));
+    const bigDir = join(dir, "big");
+    const fakeEntries = Array.from({ length: 700_000 }, (_, i) => ({
+      name: `${i}.png`,
+      isDirectory: () => false,
+      isFile: () => true,
+      isSymbolicLink: () => false,
+    }));
+    const realReaddir = fsp.readdir as (...args: unknown[]) => Promise<unknown>;
+    const spy = spyOn(fsp, "readdir").mockImplementation(((path: unknown, ...rest: unknown[]) =>
+      path === bigDir ? Promise.resolve(fakeEntries) : realReaddir(path, ...rest)) as never);
+    try {
+      expect(await resolveFiles([dir], warn)).toHaveLength(700_000);
+    } finally {
+      spy.mockRestore();
+    }
+  }, 20_000);
 });

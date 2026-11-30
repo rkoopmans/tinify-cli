@@ -23,10 +23,15 @@ interface WalkedFile {
 
 /**
  * `realDir` is the real path of `dir`, derived from the input folder's real path
- * and the relative path, so no syscall is needed per folder.
+ * and the relative path, so no syscall is needed per folder. Files are appended to
+ * `results` (never spread into a call, which breaks on huge folders).
  */
-async function walkDir(dir: string, realDir: string, options: WalkOptions): Promise<WalkedFile[]> {
-  const results: WalkedFile[] = [];
+async function walkDir(
+  dir: string,
+  realDir: string,
+  options: WalkOptions,
+  results: WalkedFile[],
+): Promise<void> {
   const entries = await readdir(dir, { withFileTypes: true });
   for (const entry of entries) {
     const fullPath = join(dir, entry.name);
@@ -36,7 +41,7 @@ async function walkDir(dir: string, realDir: string, options: WalkOptions): Prom
         options.verbose?.(`skipping ${fullPath}: it's the --output folder`);
         continue;
       }
-      results.push(...(await walkDir(fullPath, realPath, options)));
+      await walkDir(fullPath, realPath, options, results);
     } else if (isSupportedImage(entry.name)) {
       // A symlinked image's real path is its target's; any other file's is derived.
       const realPath = entry.isSymbolicLink()
@@ -45,7 +50,6 @@ async function walkDir(dir: string, realDir: string, options: WalkOptions): Prom
       results.push({ filePath: fullPath, realPath });
     }
   }
-  return results;
 }
 
 /**
@@ -77,7 +81,8 @@ export async function resolveFiles(
 
     if (info.isDirectory()) {
       const realInput = await realpath(absPath);
-      const walked = await walkDir(absPath, realInput, { skipRealDir, verbose: options.verbose });
+      const walked: WalkedFile[] = [];
+      await walkDir(absPath, realInput, { skipRealDir, verbose: options.verbose }, walked);
       for (const f of walked) add(f.filePath, f.realPath, relative(absPath, f.filePath));
     } else if (info.isFile()) {
       if (isSupportedImage(absPath)) {
