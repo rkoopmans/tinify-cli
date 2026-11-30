@@ -287,6 +287,12 @@ and dry run, with no API calls. The Bun binary only has to show that it runs. Th
 `make`, Node 20.12 or later, npm and access to the npm registry (for the package's
 dependencies), and they leave their builds in `dist/`.
 
+The e2e tests in `tests/e2e/` point the CLI at a fake Tinify API, which they start on
+`127.0.0.1`, with the `TINIFY_API_ENDPOINT` environment variable. The fake serves HTTPS with
+a test-only certificate (`tests/e2e/fixtures/`), which the CLI trusts because the tests pass
+it in `NODE_EXTRA_CA_CERTS`. `TINIFY_API_ENDPOINT` must be an `https://` URL; it's meant
+for tests, not for users.
+
 The live tests (`tests/live.e2e.ts`) run the npm package against the real Tinify API:
 compressing, converting, a wrong key, an unusable `--output` and an S3 store that Tinify
 refuses. Put a key in `.env` as `TINIFY_KEY=...` (Bun reads it; git ignores it). A run

@@ -13,8 +13,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    # Git Bash on Windows, so every step's commands are the same on each runner.
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
@@ -22,7 +26,7 @@ jobs:
         with:
           bun-version: 1.3.10
 
-      # The integration tests (tests/cli.test.ts) run the npm package on Node, so src/
+      # The e2e tests (tests/e2e) run the npm package on Node, so src/
       # can't use Bun-only APIs. Test on the oldest Node that package.json's engines allows,
       # exactly: `node-version: 20` would pick the newest 20.x and miss APIs that older 20.x
       # releases lack (@clack/prompts needs util.styleText, new in 20.12.0).
@@ -31,12 +35,20 @@ jobs:
           node-version: 20.12.0
 
       - run: bun install --frozen-lockfile
+      # These don't depend on the OS.
       - run: bun run typecheck
+        if: matrix.os == 'ubuntu-latest'
       - run: bun run lint
+        if: matrix.os == 'ubuntu-latest'
       - run: bun run format:check
-      # Unit tests, plus integration tests that build the Bun binary and the npm package
-      # (make build, make npm), install the package and run it.
+        if: matrix.os == 'ubuntu-latest'
+      # Unit tests, plus e2e tests that build the Bun binary and the npm package
+      # (make build, make npm), install the package and run both against a fake Tinify API.
       - run: bun test
+        if: matrix.os != 'windows-latest'
+      # Windows runs only the e2e tests until the unit tests are ported.
+      - run: bun test ./tests/e2e
+        if: matrix.os == 'windows-latest'
 
       # The live tests call the real Tinify API and spend about 4 compressions, so they run
       # once per push to main. They need a TINIFY_KEY repository secret.

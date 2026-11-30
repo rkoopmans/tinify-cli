@@ -1,0 +1,211 @@
+/**
+ * Builds the CLI the way a release does and runs it as a separate process, on Linux,
+ * macOS and Windows, for the e2e tests (tests/e2e) and the integration tests
+ * (tests/integration.ts).
+ */
+import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { join } from "node:path";
+
+import pkg from "../../package.json";
+import { IS_WINDOWS } from "../helpers";
+
+const ROOT = join(import.meta.dir, "..", "..");
+/** Where the npm package is installed. The space is on purpose: Windows profiles often have one. */
+const INSTALL_DIR = join(ROOT, "dist", "e2e npm");
+
+export type Build = "npm" | "bun";
+/** The npm package on Node, and the compiled Bun binary. */
+export const BUILDS: Build[] = ["npm", "bun"];
+
+export interface BuiltCli {
+  /** The `tinify` command npm installs from the `make npm` tarball. It runs on Node. */
+  npm: string;
+  /** The compiled Bun binary, from `make build`. */
+  bun: string;
+}
+
+interface CommandLine {
+  cmd: string[];
+  windowsVerbatimArguments?: boolean;
+}
+
+/**
+ * How to start `command`. On Windows a .cmd file (npm's shims, and npm itself) runs only
+ * through cmd.exe, which parses its own command line: every part is double-quoted, and
+ * the whole line passed verbatim, as a shell would start it.
+ */
+function commandLine(command: string, args: readonly string[]): CommandLine {
+  if (IS_WINDOWS && /\.cmd$/i.test(command)) {
+    const line = [command, ...args].map((part) => `"${part}"`).join(" ");
+    return { cmd: ["cmd.exe", "/d", "/s", "/c", `"${line}"`], windowsVerbatimArguments: true };
+  }
+  return { cmd: [command, ...args] };
+}
+
+function exec(command: string, args: string[], cwd: string): void {
+  const { cmd, windowsVerbatimArguments } = commandLine(command, args);
+  const result = Bun.spawnSync(cmd, {
+    cwd,
+    stdout: "pipe",
+    stderr: "pipe",
+    windowsVerbatimArguments,
+  });
+  if (result.exitCode !== 0) {
+    throw new Error(
+      `${[command, ...args].join(" ")} failed (${result.exitCode}):\n` +
+        `${result.stdout.toString()}\n${result.stderr.toString()}`,
+    );
+  }
+}
+
+let built: BuiltCli | Error | undefined;
+
+/**
+ * Runs `make build npm` in the repo (into its git-ignored dist/), then installs the packed
+ * tarball into `dist/e2e npm`, as `npm install -g @tinify/cli` would. Once per test
+ * process: every e2e file shares the result, or the error. Needs make, node and npm, and
+ * the npm registry for the package's dependencies.
+ */
+export function builtCli(): BuiltCli {
+  if (built instanceof Error) throw built;
+  if (built) return built;
+  try {
+    built = build();
+    return built;
+  } catch (err) {
+    built = err instanceof Error ? err : new Error(String(err));
+    throw built;
+  }
+}
+
+function build(): BuiltCli {
+  const make = Bun.which("make");
+  const npm = Bun.which("npm");
+  if (!make || !npm || !Bun.which("node")) {
+    throw new Error("the e2e tests need make, node and npm on PATH");
+  }
+  exec(make, ["build", "npm"], ROOT);
+  rmSync(INSTALL_DIR, { recursive: true, force: true });
+  mkdirSync(INSTALL_DIR, { recursive: true });
+  const tarball = join(ROOT, "dist", "npm", `tinify-cli-${pkg.version}.tgz`);
+  exec(
+    npm,
+    ["install", "--global", "--prefix", INSTALL_DIR, "--no-audit", "--no-fund", tarball],
+    INSTALL_DIR,
+  );
+  const cli = {
+    npm: IS_WINDOWS ? join(INSTALL_DIR, "tinify.cmd") : join(INSTALL_DIR, "bin", "tinify"),
+    bun: join(ROOT, "dist", IS_WINDOWS ? "tinify.exe" : "tinify"),
+  };
+  for (const path of Object.values(cli)) {
+    if (!existsSync(path)) throw new Error(`the build left no ${path}`);
+  }
+  return cli;
+}
+
+export interface CliResult {
+  code: number;
+  stdout: string;
+  stderr: string;
+}
+
+export interface RunOptions {
+  cwd: string;
+  /** Becomes HOME and USERPROFILE, so the CLI never sees the real user's config. */
+  home: string;
+  /** Added to the environment; `undefined` removes a variable. */
+  env?: Record<string, string | undefined>;
+  timeoutMs?: number;
+}
+
+/**
+ * The CLI's whole environment: PATH, the temp home, what Windows needs to start a
+ * program, and `extra`. Never a key or credentials from the outer environment.
+ */
+function childEnv(home: string, extra: Record<string, string | undefined>): Record<string, string> {
+  const env: Record<string, string | undefined> = {
+    PATH: process.env.PATH ?? process.env.Path ?? "",
+    HOME: home,
+    USERPROFILE: home,
+  };
+  if (IS_WINDOWS) {
+    const tmp = join(home, "tmp");
+    mkdirSync(tmp, { recursive: true });
+    Object.assign(env, {
+      SystemRoot: process.env.SystemRoot,
+      ComSpec: process.env.ComSpec,
+      PATHEXT: process.env.PATHEXT,
+      TEMP: tmp,
+      TMP: tmp,
+    });
+  }
+  Object.assign(env, extra);
+  return Object.fromEntries(
+    Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined),
+  );
+}
+
+/**
+ * Runs the CLI without blocking this process, so a fake API in it can answer. stdout is
+ * a pipe, so the CLI prints JSON. Past the deadline the process is killed and this throws.
+ */
+export async function runCli(
+  command: string,
+  args: readonly string[],
+  { cwd, home, env = {}, timeoutMs = 30_000 }: RunOptions,
+): Promise<CliResult> {
+  const { cmd, windowsVerbatimArguments } = commandLine(command, args);
+  const proc = Bun.spawn(cmd, {
+    cwd,
+    env: childEnv(home, env),
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+    windowsVerbatimArguments,
+  });
+  const stdout = new Response(proc.stdout).text();
+  const stderr = new Response(proc.stderr).text();
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<"timeout">((resolve) => {
+    timer = setTimeout(() => resolve("timeout"), timeoutMs);
+  });
+  const outcome = await Promise.race([proc.exited, deadline]);
+  clearTimeout(timer);
+  if (outcome === "timeout") {
+    proc.kill();
+    await proc.exited;
+    throw new Error(
+      `tinify timed out after ${timeoutMs} ms: ${args.join(" ")}\n` +
+        `stdout:\n${await stdout}\nstderr:\n${await stderr}`,
+    );
+  }
+  return { code: outcome, stdout: await stdout, stderr: await stderr };
+}
+
+/** The JSON report the CLI prints when stdout isn't a terminal. */
+export interface Report {
+  dryRun?: true;
+  results: Array<{
+    path: string;
+    outputPath: string | null;
+    relativePath: string;
+    input: { size: number; type: string };
+    output: {
+      size: number | null;
+      type: string | null;
+      width: number | null;
+      height: number | null;
+    };
+  }>;
+  failures?: Array<{ path: string; message: string }>;
+  log?: string[];
+}
+
+export function parseReport(stdout: string): Report {
+  try {
+    const report = JSON.parse(stdout);
+    if (report && typeof report === "object" && Array.isArray(report.results)) return report;
+  } catch {}
+  throw new Error(`stdout isn't one JSON report:\n${stdout}`);
+}
