@@ -251,43 +251,27 @@ describe.each(BUILDS)("%s", (build) => {
     );
   });
 
-  describe.skipIf(OS === "linux")("compressing a file named in another case", () => {
-    const setup = setupOnce(async () => {
+  // The rename takes the name on disk, not the argument's spelling.
+  test.skipIf(OS === "linux")(
+    "compressing a file named in another case keeps its on-disk name",
+    async () => {
       const s = e().sandbox();
       const root = s.path("root");
       buildTree(root, { "a.png": image() });
-      const { code, stderr } = await s.tinify([join(root, "A.PNG")]);
-      if (code !== 0) throw new Error(`the run failed:\n${stderr}`);
-      return { names: readdirSync(root) };
-    });
-    knownBug(
-      "the rename takes the argument's spelling",
-      ["darwin", "win32"],
-      "keeps its on-disk name",
-      () => {
-        const v = setup.get();
-        if (!v) return;
-        expect(v.names).toEqual(["a.png"]);
-      },
-    );
-  });
+      expect((await s.tinify([join(root, "A.PNG")])).code).toBe(0);
+      expect(readdirSync(root)).toEqual(["a.png"]);
+      expect(isResult(join(root, "a.png"), "a.png")).toBe(true);
+    },
+  );
 
-  describe.skipIf(OS !== "darwin")(
-    "compressing a file named in NFC whose name on disk is NFD",
-    () => {
-      const setup = setupOnce(async () => {
-        const s = e().sandbox();
-        const root = s.path("root");
-        buildTree(root, { [NFD]: image() });
-        const { code, stderr } = await s.tinify([join(root, NFC)]);
-        if (code !== 0) throw new Error(`the run failed:\n${stderr}`);
-        return { names: readdirSync(root) };
-      });
-      knownBug("the rename takes the argument's spelling", ["darwin"], "keeps its NFD name", () => {
-        const v = setup.get();
-        if (!v) return;
-        expect(v.names).toEqual([NFD]);
-      });
+  test.skipIf(OS !== "darwin")(
+    "compressing a file named in NFC whose name on disk is NFD keeps its NFD name",
+    async () => {
+      const s = e().sandbox();
+      const root = s.path("root");
+      buildTree(root, { [NFD]: image() });
+      expect((await s.tinify([join(root, NFC)])).code).toBe(0);
+      expect(readdirSync(root)).toEqual([NFD]);
     },
   );
 });
