@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { access, mkdir, readFile, realpath, stat } from "node:fs/promises";
+import { access, lstat, mkdir, readFile, realpath, stat } from "node:fs/promises";
 import { dirname } from "node:path";
 
 import tinify from "tinify";
@@ -143,7 +143,8 @@ async function checkOutputDir(dir: string, dryRun: boolean): Promise<void> {
  * nothing is there yet (its folder must take a new file). Another file there is
  * refused. The input is recognised by its real path, not its inode number: those lose
  * precision in JS above 2^53, so two files could compare equal. Only a missing path
- * counts as nothing there; any other error, such as ENAMETOOLONG, is thrown.
+ * counts as nothing there: a symlink to nothing is something, which "wx" would refuse
+ * after the upload. Any other error, such as ENAMETOOLONG, is thrown.
  */
 async function checkDestination(
   outputPath: string,
@@ -154,12 +155,19 @@ async function checkDestination(
     existing = await realpath(outputPath);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    if (await lstat(outputPath).catch(ignoreMissing)) throw new OutputExistsError(outputPath);
     await checkFolderWritable(dirname(outputPath));
     return "new";
   }
   if (existing !== (await realpath(inputPath))) throw new OutputExistsError(outputPath);
   await checkFileWritable(outputPath);
   return "in-place";
+}
+
+/** For a `.catch`: a missing path is undefined, any other error is thrown again. */
+function ignoreMissing(err: NodeJS.ErrnoException): undefined {
+  if (err.code === "ENOENT") return undefined;
+  throw err;
 }
 
 /** Local write errors that every remaining result would hit too. */

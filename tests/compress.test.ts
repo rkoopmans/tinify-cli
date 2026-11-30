@@ -208,6 +208,24 @@ describe("only the input itself is ever replaced", () => {
     expect(readFileSync(join(out, "photo.png"), "utf-8")).toBe("keep me");
   });
 
+  test.each([false, true])(
+    "--convert next to a dangling symlink: refused before the upload (dry run: %p)",
+    async (dryRun) => {
+      const photo = imageFile(dir, "photo.png");
+      const webp = join(dir, "photo.webp");
+      symlinkSync(join(dir, "gone.webp"), webp);
+
+      const { results, failures } = await compressFiles([photo], opts({ convert: "webp", dryRun }));
+
+      expect(t.default.fromFile).not.toHaveBeenCalled();
+      expect(results).toEqual([]);
+      expect(failures).toEqual([
+        { path: "photo.png", message: `${webp} already exists; refusing to overwrite it` },
+      ]);
+      expect(lstatSync(webp).isSymbolicLink()).toBe(true);
+    },
+  );
+
   test("another file is never taken for the input, even with the same inode number", async () => {
     // Inode numbers above 2^53 lose precision in JS: two files can compare equal.
     const photo = imageFile(join(dir, "in"), "photo.png");
