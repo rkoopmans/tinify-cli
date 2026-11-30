@@ -63,9 +63,8 @@ function recordCalls(): { calls: string[]; restore: () => void } {
 }
 
 /** Makes open resolve a fake handle whose writeFile rejects with `code`. */
-function failingHandle(code: string, message: string, path?: string) {
+function failingHandle(code: string, message: string) {
   const handle = {
-    stat: () => (path ? fsp.stat(path) : Promise.resolve({ dev: 1, ino: 1 })),
     writeFile: () => Promise.reject(Object.assign(new Error(message), { code })),
     truncate: () => Promise.resolve(),
     sync: () => Promise.resolve(),
@@ -236,7 +235,7 @@ describe("writeInPlace", () => {
   test("a failure after opening is a PartialWriteError with the errno code", async () => {
     const a = join(dir, "a.png");
     writeFileSync(a, "old");
-    const { handle, open } = failingHandle("EIO", "EIO: i/o error", a);
+    const { handle, open } = failingHandle("EIO", "EIO: i/o error");
     try {
       const err = await writeInPlace(a, Buffer.from("x")).catch((e) => e);
       expect(err).toBeInstanceOf(PartialWriteError);
@@ -253,7 +252,7 @@ describe("writeInPlace", () => {
   test("a close that fails while the write failed doesn't replace the write's error", async () => {
     const a = join(dir, "a.png");
     writeFileSync(a, "old");
-    const { handle, open } = failingHandle("ENOSPC", "ENOSPC: no space left", a);
+    const { handle, open } = failingHandle("ENOSPC", "ENOSPC: no space left");
     handle.close.mockImplementation(() => Promise.reject(new Error("close failed")));
     try {
       const err = await writeInPlace(a, Buffer.from("x")).catch((e) => e);
@@ -313,38 +312,15 @@ describe("writeNew", () => {
     expect(existsSync(p)).toBe(false);
   });
 
-  test("a file another process put in place of the failed one is not removed", async () => {
-    const p = join(dir, "out.png");
-    const theirs = join(dir, "theirs.png");
-    writeFileSync(theirs, "someone else's");
-    const realOpen = fsp.open;
-    const open = spyOn(fsp, "open").mockImplementation((async (
-      ...args: Parameters<typeof realOpen>
-    ) => {
-      const handle = await realOpen(...args);
-      handle.writeFile = async () => {
-        fs.renameSync(theirs, p);
-        throw Object.assign(new Error("ENOSPC: no space left"), { code: "ENOSPC" });
-      };
-      return handle;
-    }) as unknown as typeof fsp.open);
-    try {
-      const err = await writeNew(p, Buffer.from("x")).catch((e) => e);
-      expect(err.code).toBe("ENOSPC");
-    } finally {
-      open.mockRestore();
-    }
-    expect(readFileSync(p, "utf-8")).toBe("someone else's");
-  });
-
   test("a cleanup that fails doesn't replace the write's error", async () => {
     const p = join(dir, "out.png");
-    writeFileSync(p, "partial");
-    const { open } = failingHandle("ENOSPC", "ENOSPC: no space left", p);
+    const { open } = failingHandle("ENOSPC", "ENOSPC: no space left");
     const rm = spyOn(fsp, "rm").mockImplementation(() => Promise.reject(new Error("rm failed")));
     try {
       const err = await writeNew(p, Buffer.from("x")).catch((e) => e);
       expect(err.code).toBe("ENOSPC");
+      // Removed without first checking what the path leads to.
+      expect(rm).toHaveBeenCalledWith(p, { force: true });
     } finally {
       open.mockRestore();
       rm.mockRestore();

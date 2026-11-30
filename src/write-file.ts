@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { constants, writeSync } from "node:fs";
-import { access, chmod, lstat, mkdir, open, realpath, rename, rm, stat } from "node:fs/promises";
+import { access, chmod, mkdir, open, realpath, rename, rm, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -35,8 +35,7 @@ export async function writeInPlace(path: string, data: Uint8Array): Promise<void
 
 /**
  * Creates `path` with `data`, failing with OutputExistsError if it exists. If the
- * write fails, the partial file is removed, unless `path` no longer leads to the file
- * created here: another process's file is never removed.
+ * write fails, the partial file is removed.
  */
 export async function writeNew(path: string, data: Uint8Array): Promise<void> {
   let handle;
@@ -46,27 +45,14 @@ export async function writeNew(path: string, data: Uint8Array): Promise<void> {
     if ((err as NodeJS.ErrnoException).code === "EEXIST") throw new OutputExistsError(path);
     throw err;
   }
-  let created: { dev: number; ino: number } | undefined;
   try {
-    created = await handle.stat();
     await handle.writeFile(data);
     await handle.sync();
     await handle.close();
   } catch (err) {
     await handle.close().catch(() => {});
-    await removeIfStill(path, created);
+    await rm(path, { force: true }).catch(() => {});
     throw err;
-  }
-}
-
-/** Removes `path` only if it still refers to `file`; any error is ignored. */
-async function removeIfStill(path: string, file: { dev: number; ino: number } | undefined) {
-  if (!file) return;
-  try {
-    const now = await lstat(path);
-    if (now.dev === file.dev && now.ino === file.ino) await rm(path, { force: true });
-  } catch {
-    // Gone already, or not ours to judge: leave it.
   }
 }
 
