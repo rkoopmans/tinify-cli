@@ -278,6 +278,10 @@ function exit(code: number): void {
 }
 
 if (import.meta.main) {
+  // Once the terminal is closed, every write to it fails (EIO), and to a pipe whose reader
+  // is gone too (EPIPE). Unhandled, that error would end tinify at once, maybe in the
+  // middle of writing an image; the output is lost either way.
+  for (const stream of [process.stdout, process.stderr]) stream.on("error", () => {});
   run(process.argv).then(exit, (err: unknown) => {
     const message = err instanceof Error ? err.message : String(err);
     if (message) console.error(`tinify: ${message}`);

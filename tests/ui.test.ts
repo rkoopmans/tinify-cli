@@ -233,6 +233,32 @@ describe("JSON mode", () => {
 /** The progress bar's own signal listener, and one registered before the bar (tinify's). */
 const barOwn = () => {};
 const ours = () => {};
+/** The progress bar's keypress listener: clack's calls process.exit(0) on Ctrl-C. */
+const barKeys = () => {};
+
+/** Gives process.stdin a terminal's isRaw and setRawMode until `restore()`. */
+function fakeTerminalStdin() {
+  const stdin = process.stdin as unknown as Record<string, unknown>;
+  const saved = ["isRaw", "setRawMode"].map(
+    (key) => [key, Object.getOwnPropertyDescriptor(stdin, key)] as const,
+  );
+  let raw = false;
+  const setRawMode = mock((mode: boolean) => {
+    raw = mode;
+    return stdin;
+  });
+  Object.defineProperty(stdin, "isRaw", { configurable: true, get: () => raw });
+  Object.defineProperty(stdin, "setRawMode", { configurable: true, value: setRawMode });
+  return {
+    setRawMode,
+    restore() {
+      for (const [key, descriptor] of saved) {
+        if (descriptor) Object.defineProperty(stdin, key, descriptor);
+        else delete stdin[key];
+      }
+    },
+  };
+}
 
 describe("TUI mode", () => {
   const bar = { start: mock(() => {}), advance: mock(() => {}), stop: mock(() => {}) };
@@ -288,6 +314,33 @@ describe("TUI mode", () => {
     } finally {
       process.removeListener("SIGINT", barOwn);
       process.removeListener("SIGINT", remaining);
+    }
+  });
+
+  test("TUI start gives Ctrl-C back to the terminal: normal mode, no keypress handling", () => {
+    // In raw mode, Ctrl-C is a key, not SIGINT, and the bar's keypress listener exits at once.
+    const stdin = fakeTerminalStdin();
+    barStartDoes(() => {
+      process.stdin.on("keypress", barKeys);
+      process.stdin.setRawMode(true);
+    });
+    try {
+      createUI("tui", { progress: true }).start(3);
+      expect(process.stdin.isRaw).toBe(false);
+      expect(process.stdin.listeners("keypress")).not.toContain(barKeys);
+    } finally {
+      process.stdin.removeListener("keypress", barKeys);
+      stdin.restore();
+    }
+  });
+
+  test("TUI start leaves a terminal the bar didn't switch to raw mode alone", () => {
+    const stdin = fakeTerminalStdin();
+    try {
+      createUI("tui", { progress: true }).start(3);
+      expect(stdin.setRawMode).not.toHaveBeenCalled();
+    } finally {
+      stdin.restore();
     }
   });
 

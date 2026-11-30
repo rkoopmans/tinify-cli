@@ -98,16 +98,27 @@ function createJsonUI(isVerbose: boolean): UI {
 }
 
 /**
- * Runs `start`, then removes the SIGINT and SIGTERM listeners it added. The progress
- * bar adds its own: they print "Canceled" and let the run carry on. tinify's stop
- * the run instead (listenForStops in index.ts).
+ * Runs `start`, then undoes the progress bar's own handling of Ctrl-C, so that
+ * tinify's stops the run (listenForStops in index.ts):
+ * - The bar's SIGINT and SIGTERM listeners print "Canceled" and let the run carry on.
+ * - The bar puts a terminal in raw mode, where Ctrl-C is a key and sends no SIGINT, and
+ *   its keypress listener then calls process.exit(0), without waiting for the writes
+ *   in progress. Back in normal mode, the terminal sends SIGINT for Ctrl-C again. Leaving
+ *   raw mode now, while the terminal is open, also makes the bar's own switch back a
+ *   no-op: once the terminal is closed, that switch fails (EIO) and crashes tinify.
  */
-function withoutNewSignalListeners(start: () => void): void {
+function withoutBarStopHandling(start: () => void): void {
   const before = (["SIGINT", "SIGTERM"] as const).map((signal) => ({
     signal,
     listeners: process.listeners(signal),
   }));
+  const keyListeners = process.stdin.listeners("keypress");
+  const wasRaw = process.stdin.isRaw;
   start();
+  for (const listener of process.stdin.listeners("keypress")) {
+    if (!keyListeners.includes(listener)) process.stdin.removeListener("keypress", listener);
+  }
+  if (process.stdin.isRaw && !wasRaw) process.stdin.setRawMode(false);
   for (const { signal, listeners } of before) {
     const added = process.listeners(signal).filter((l) => !listeners.includes(l));
     if (added.length === 0) continue;
@@ -129,7 +140,7 @@ function createTuiUI(showProgress: boolean, isVerbose: boolean): UI {
     start(fileCount) {
       if (showProgress) {
         const progress = clack.progress({ max: fileCount });
-        withoutNewSignalListeners(() => progress.start("Compressing..."));
+        withoutBarStopHandling(() => progress.start("Compressing..."));
         bar = progress;
       }
     },
