@@ -19,7 +19,7 @@ let many: string;
 
 /**
  * Starts a real run of a.png to d.png with the uploads of b.png and c.png held, and
- * returns once a.png's result is written and c.png's upload has arrived.
+ * returns once a.png's result is written and both held uploads have arrived.
  */
 async function heldRun(e: () => E2E) {
   const s = e().sandbox();
@@ -29,9 +29,11 @@ async function heldRun(e: () => E2E) {
   const holds = [api.hold("b.png"), api.hold("c.png")];
   const proc = s.start(files, {}, { stdoutTo: "> >(cat)" });
   // a's slot goes to c once a's result is written; b and c are then in flight.
-  await holds[1]!.arrived;
-  await until(() => readMarker(readFileSync(files[0]!))?.gen === 1, 10_000, "a.png's result");
-  return { proc, files, before, holds, api };
+  const arrived = async () => {
+    await Promise.all(holds.map((h) => h.arrived));
+    await until(() => readMarker(readFileSync(files[0]!))?.gen === 1, 10_000, "a.png's result");
+  };
+  return { proc, files, before, holds, api, arrived };
 }
 
 describe.skipIf(IS_WINDOWS)("stopping", () => {
@@ -112,8 +114,9 @@ describe.skipIf(IS_WINDOWS)("stopping", () => {
 
     describe("with real uploads", () => {
       test("SIGINT with uploads held: done results stay, held ones are 'interrupted during its upload'", async () => {
-        const { proc, files, before, holds, api } = await heldRun(e);
+        const { proc, files, before, holds, api, arrived } = await heldRun(e);
         try {
+          await arrived();
           proc.kill("SIGINT");
           expect(await endsWithin(proc, 10_000)).toBe(true);
           expect(proc.signalCode).toBe("SIGINT");
@@ -133,8 +136,9 @@ describe.skipIf(IS_WINDOWS)("stopping", () => {
       });
 
       test("two SIGINTs: still ends killed by SIGINT, with the whole report", async () => {
-        const { proc, holds } = await heldRun(e);
+        const { proc, holds, arrived } = await heldRun(e);
         try {
+          await arrived();
           proc.kill("SIGINT");
           proc.kill("SIGINT");
           expect(await endsWithin(proc, 10_000)).toBe(true);

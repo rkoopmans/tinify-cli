@@ -168,10 +168,11 @@ describe.each(BUILDS)("%s", (build) => {
       writeImage(join(root, "ro", "b.png"));
       const undo = protectChecked(join(root, "ro"), "acl");
       try {
-        const { code, stdout } = await s.tinify([root, "--convert=webp"]);
+        const run = await s.tinify([root, "--convert=webp"]);
+        const report = checkedRun(run, { codes: [1], known: /not writable|EPERM|EACCES/ });
         return {
-          code,
-          failures: parseReport(stdout).failures,
+          code: run.code,
+          failures: report.failures,
           ids: e()
             .api.uploads()
             .map((r) => r.inputId),
