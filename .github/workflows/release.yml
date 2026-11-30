@@ -5,7 +5,8 @@ name: Release
 #     messages (fix:, feat:, feat!:) since the last release, and bumps the version in
 #     package.json and adds the changes to CHANGELOG.md to match.
 #   - The binaries and the npm package of HEAD are built with a -dev version and kept as a
-#     workflow artifact, tinify-<version>.
+#     workflow artifact, tinify-<version>. The Windows binary is checked on Windows, since
+#     the build runs on macOS; nothing is published unless that check passes.
 # Merging the release PR tags the release and creates the GitHub Release; the binaries are
 # then attached to it and the npm package is published.
 #
@@ -125,9 +126,30 @@ jobs:
           path: dist/
           if-no-files-found: error
 
-  github-release:
+  check-windows:
     needs: build
-    if: ${{ !cancelled() && needs.build.result == 'success' && needs.build.outputs.release == 'true' }}
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    # The build job runs on macOS (for codesign) and can't start a Windows binary.
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tinify-${{ needs.build.outputs.version }}
+          path: dist
+
+      - name: Check the Windows binary runs and reports the version
+        shell: bash
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: test "$(./dist/tinify-windows-x64.exe --version | tr -d '\r')" = "$VERSION"
+
+  github-release:
+    # Listing check-windows in needs isn't enough: with !cancelled(), a job runs even
+    # after a job it needs failed, so its result is checked too.
+    needs: [build, check-windows]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.check-windows.result == 'success' && needs.build.outputs.release == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -144,8 +166,10 @@ jobs:
         run: gh release upload "$TAG" dist/tinify-* dist/SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
 
   npm:
-    needs: build
-    if: ${{ !cancelled() && needs.build.result == 'success' && needs.build.outputs.release == 'true' }}
+    # Listing check-windows in needs isn't enough: with !cancelled(), a job runs even
+    # after a job it needs failed, so its result is checked too.
+    needs: [build, check-windows]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.check-windows.result == 'success' && needs.build.outputs.release == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read

@@ -8,7 +8,7 @@ Supports `.png`, `.jpg`, `.jpeg`, `.webp`, `.avif` and `.jxl`.
 
 ### With npm
 
-You need Node 20.12 or later:
+You need Node 20.12 or later. This works on Windows too:
 
 ```bash
 npm install -g @tinify/cli
@@ -16,10 +16,11 @@ npm install -g @tinify/cli
 
 ### Download the binary
 
-The binaries run on macOS and Linux, on arm64 (Apple Silicon) and x64. Each
-[release](https://github.com/tinify/tinify-cli/releases) has a binary for every platform:
-`tinify-darwin-arm64` (Apple Silicon Macs), `tinify-darwin-x64` (Intel Macs),
-`tinify-linux-arm64` and `tinify-linux-x64`, and `SHA256SUMS` to check them against.
+The binaries run on macOS and Linux, on arm64 (Apple Silicon) and x64, and on Windows x64.
+Each [release](https://github.com/tinify/tinify-cli/releases) has a binary for every
+platform: `tinify-darwin-arm64` (Apple Silicon Macs), `tinify-darwin-x64` (Intel Macs),
+`tinify-linux-arm64`, `tinify-linux-x64` and `tinify-windows-x64.exe`, and `SHA256SUMS` to
+check them against.
 
 ```bash
 curl -fsSL -o tinify https://github.com/tinify/tinify-cli/releases/latest/download/tinify-darwin-arm64
@@ -30,6 +31,19 @@ sudo mv tinify /usr/local/bin/tinify
 On macOS, download it with `curl` as above: the binaries aren't notarized, so macOS refuses
 to run one downloaded in a browser. `xattr -d com.apple.quarantine tinify` lifts that.
 
+On Windows, in PowerShell, download it into a folder of its own and add that folder to
+your `PATH`:
+
+```powershell
+$dir = "$env:LOCALAPPDATA\Programs\tinify"
+New-Item -ItemType Directory -Force $dir | Out-Null
+Invoke-WebRequest https://github.com/tinify/tinify-cli/releases/latest/download/tinify-windows-x64.exe -OutFile "$dir\tinify.exe"
+[Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$dir", "User")
+```
+
+Then open a new terminal and run `tinify --version`. The binary isn't signed, so Windows
+SmartScreen may warn the first time you run it.
+
 ### Build from source
 
 You need [Bun](https://bun.sh) installed. If you don't have it:
@@ -38,7 +52,8 @@ You need [Bun](https://bun.sh) installed. If you don't have it:
 curl -fsSL https://bun.sh/install | bash
 ```
 
-Then build and install `tinify`:
+Then build and install `tinify` (on Windows, `make build` gives `dist\tinify.exe`; move it
+to a folder on your `PATH`):
 
 ```bash
 git clone https://github.com/tinify/tinify-cli.git
@@ -73,7 +88,8 @@ Save it once:
 tinify config --key=YOUR_KEY
 ```
 
-This writes `~/.config/tinify/config.json`, readable only by you. You only do it once.
+This writes `~/.config/tinify/config.json` (on Windows,
+`%USERPROFILE%\.config\tinify\config.json`), readable only by you. You only do it once.
 
 Every run checks the key with Tinify before it uploads anything. A wrong key fails straight away, and the check doesn't count as a compression.
 
@@ -272,7 +288,7 @@ bun run lint          # oxlint
 bun run format        # oxfmt (format:check to verify only)
 make check            # all of the above, as CI runs them
 make build            # binary at dist/tinify
-make release          # macOS + Linux binaries and SHA256SUMS; run on macOS (needs codesign)
+make release          # macOS, Linux and Windows binaries and SHA256SUMS; run on macOS (needs codesign)
 make npm              # npm package: dist/tinify.mjs for Node, and its tarball in dist/npm
 ```
 
