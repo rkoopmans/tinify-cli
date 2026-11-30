@@ -102,6 +102,55 @@ describe("JSON that can't be written", () => {
   );
 });
 
+describe("stopping a run", () => {
+  const count = 20_000;
+  let many: string;
+  beforeAll(() => {
+    // Enough images that a dry run takes most of a second, so a stop lands mid-run.
+    many = tempDir();
+    for (let i = 0; i < count; i++) writeFileSync(join(many, `img${i}.png`), "");
+  });
+  afterAll(() => cleanDir(many));
+
+  test.each([
+    ["bunBinary", "SIGINT"],
+    ["bunBinary", "SIGTERM"],
+    ["nodeBin", "SIGINT"],
+    ["nodeBin", "SIGTERM"],
+  ] as const)(
+    "%s, %s mid-run: ends killed by it, after writing the whole JSON",
+    async (bin, signal) => {
+      // gone.png, given last, is warned about once every image is found: tinify listens
+      // for stops a moment later, and compresses for most of a second after that.
+      const proc = startCliPiped(built![bin], [many, "gone.png", "--dry-run"], {
+        cwd: work,
+        home,
+      });
+      try {
+        const stderr = proc.stderr.getReader();
+        const decoder = new TextDecoder();
+        let warnings = decoder.decode((await stderr.read()).value);
+        expect(warnings).toContain("not found: gone.png");
+        await Bun.sleep(100);
+        proc.kill(signal);
+
+        expect(await endsWithin(proc, 10_000)).toBe(true);
+        expect(proc.signalCode).toBe(signal);
+        const { results, failures } = JSON.parse(await new Response(proc.stdout).text());
+        expect(results.length + failures.length).toBe(count);
+        expect(failures.at(-1)).toMatchObject({ message: "not processed: interrupted" });
+        for (let chunk = await stderr.read(); !chunk.done; chunk = await stderr.read()) {
+          warnings += decoder.decode(chunk.value);
+        }
+        expect(warnings).toContain("file(s) not processed.");
+      } finally {
+        if (proc.exitCode === null && proc.signalCode === null) proc.kill("SIGKILL");
+      }
+    },
+    30_000,
+  );
+});
+
 describe("stopping while the JSON is written", () => {
   test.each(["bunBinary", "nodeBin"] as const)(
     "%s: a stop while the reader has stopped reading ends tinify at once, by that signal",
