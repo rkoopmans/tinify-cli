@@ -13,15 +13,19 @@ import {
 } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
+import { FolderNotWritableError } from "./errors";
+
 /**
  * Writes `data` to a temp file next to `path`, then renames it into place, so an
  * interrupted write never leaves a truncated file where the original was.
  *
  * Like a plain writeFile, overwriting keeps the existing file's permissions, owner
  * and group, writes through a symlink, and fails on a file this process may not
- * write: rename itself only needs the folder to be writable. `mode`, if given, sets
- * the permissions instead. If the owner or group can't be kept, the file is written
- * anyway and `warn` says so.
+ * write. `mode`, if given, sets the permissions instead. If the owner or group can't
+ * be kept, the file is written anyway and `warn` says so.
+ *
+ * Unlike a plain write, the folder must let this process add the temp file, and the
+ * file's ACLs and extended attributes are not carried over: Node can't read them.
  */
 export async function writeFileAtomic(
   path: string,
@@ -31,7 +35,7 @@ export async function writeFileAtomic(
   await mkdir(dirname(path), { recursive: true });
   const target = await realpath(path).catch(() => path);
   const existing = await stat(target).catch(() => undefined);
-  if (existing) await checkWritable(target);
+  await checkWritable(target);
   const mode = options.mode ?? (existing ? existing.mode & 0o777 : undefined);
   const tmp = join(dirname(target), `.${basename(target)}.${randomUUID()}.tmp`);
 
@@ -48,16 +52,28 @@ export async function writeFileAtomic(
 }
 
 /**
- * Throws, with the errno code, if `path` exists and this process may not write to it,
- * as a plain write would fail. A missing file is fine: it can be created.
+ * Throws if writeFileAtomic would fail to write `path`: with the errno code if the
+ * file exists and this process may not write to it, or a FolderNotWritableError if
+ * its folder won't take the temp file. A missing file or folder is fine: it can be
+ * created.
  */
 export async function checkWritable(path: string): Promise<void> {
+  const target = await realpath(path).catch(() => path);
+  const code = await accessError(target, constants.W_OK);
+  if (code) throw Object.assign(new Error(`${path} is not writable (${code})`), { code });
+  const folder = dirname(target);
+  const folderCode = await accessError(folder, constants.W_OK | constants.X_OK);
+  if (folderCode) throw new FolderNotWritableError(folder, folderCode);
+}
+
+/** The errno code access() refuses `path` with, or undefined if allowed or missing. */
+async function accessError(path: string, mode: number): Promise<string | undefined> {
   try {
-    await access(path, constants.W_OK);
+    await access(path, mode);
+    return undefined;
   } catch (err) {
     const { code } = err as NodeJS.ErrnoException;
-    if (code === "ENOENT") return;
-    throw Object.assign(new Error(`${path} is not writable (${code})`), { code });
+    return code === "ENOENT" ? undefined : code;
   }
 }
 

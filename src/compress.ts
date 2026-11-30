@@ -5,7 +5,7 @@ import { dirname } from "node:path";
 import tinify from "tinify";
 
 import { formatBytes } from "./bytes";
-import { CliError } from "./errors";
+import { CliError, FolderNotWritableError } from "./errors";
 import type { ResolvedFile } from "./files";
 import { type ConvertFormat, convertMime, mimeForFile } from "./formats";
 import {
@@ -139,6 +139,7 @@ function isFileSpecific(err: Error): boolean {
  */
 function abortReason(err: Error, probingS3: boolean): string | undefined {
   if (err instanceof tinify.AccountError) return `Tinify rejected the request: ${err.message}`;
+  if (err instanceof FolderNotWritableError) return err.message;
   const { code } = err as NodeJS.ErrnoException;
   if (code !== undefined && SHARED_WRITE_ERRORS.has(code)) {
     return `can't write results (${err.message})`;

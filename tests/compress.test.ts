@@ -255,6 +255,35 @@ describe("local destination is checked before anything is uploaded", () => {
     },
   );
 
+  test.skipIf(process.getuid?.() === 0)(
+    "a folder that won't take results stops the run before anything is uploaded",
+    async () => {
+      const locked = join(dir, "locked");
+      const files = [
+        imageFile(locked, "a.png"),
+        imageFile(locked, "b.png"),
+        imageFile(dir, "c.png"),
+      ];
+      chmodSync(locked, 0o555);
+      try {
+        const { failures } = await compressFiles(files, opts());
+
+        expect(t.default.fromFile).not.toHaveBeenCalled();
+        expect(failures).toEqual([
+          { path: "a.png", message: `the folder ${locked} is not writable (EACCES)` },
+          { path: "b.png", message: `the folder ${locked} is not writable (EACCES)` },
+          {
+            path: "c.png",
+            message: `not processed: the folder ${locked} is not writable (EACCES)`,
+          },
+        ]);
+        expect(ui.error).toHaveBeenCalledWith(expect.stringContaining("1 file(s) not processed"));
+      } finally {
+        chmodSync(locked, 0o755);
+      }
+    },
+  );
+
   test.each(["ENOSPC", "EDQUOT", "EROFS"])(
     "%s while writing a result stops the run: the next upload would fail too",
     async (code) => {

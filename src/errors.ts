@@ -11,3 +11,14 @@ export class CliError extends Error {
     this.name = "CliError";
   }
 }
+
+/**
+ * A result's folder doesn't let this process add files, so the result couldn't be
+ * written. The run stops: the other results going into that folder couldn't be either.
+ */
+export class FolderNotWritableError extends Error {
+  constructor(folder: string, code: string) {
+    super(`the folder ${folder} is not writable (${code})`);
+    this.name = "FolderNotWritableError";
+  }
+}

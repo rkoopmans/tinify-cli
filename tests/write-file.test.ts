@@ -13,6 +13,7 @@ import {
 import * as fsp from "node:fs/promises";
 import { join } from "node:path";
 
+import { FolderNotWritableError } from "../src/errors";
 import { writeFileAtomic } from "../src/write-file";
 import { cleanDir, tempDir } from "./helpers";
 
@@ -131,6 +132,25 @@ describe("writeFileAtomic", () => {
         `couldn't keep the owner and group of ${path} (EPERM): it now belongs to ` +
           `${process.getuid!()}:${otherGroup} instead of 12345:${otherGroup}`,
       ]);
+    },
+  );
+
+  test.skipIf(process.getuid?.() === 0)(
+    "a folder that won't take the temp file is refused, and the file left unchanged",
+    async () => {
+      const sub = join(dir, "locked");
+      const path = join(sub, "img.png");
+      mkdirSync(sub);
+      writeFileSync(path, "old");
+      chmodSync(sub, 0o555);
+      try {
+        const err = await writeFileAtomic(path, "new").catch((e) => e);
+        expect(err).toBeInstanceOf(FolderNotWritableError);
+        expect(err.message).toBe(`the folder ${sub} is not writable (EACCES)`);
+        expect(readFileSync(path, "utf-8")).toBe("old");
+      } finally {
+        chmodSync(sub, 0o755);
+      }
     },
   );
 
