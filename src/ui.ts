@@ -4,6 +4,7 @@ import * as clack from "@clack/prompts";
 
 import { formatBytes } from "./bytes";
 import type { CompressOptions, CompressResult, CompressSummary } from "./compress";
+import { CliError } from "./errors";
 import { writeAll } from "./write-file";
 
 type SummaryOptions = Pick<CompressOptions, "dryRun" | "output" | "convert" | "resize">;
@@ -99,7 +100,10 @@ function createJsonUI(isVerbose: boolean): UI {
         ...(isVerbose && log.length > 0 ? { log } : {}),
         ...(failures.length > 0 ? { failures } : {}),
       });
-      await writeAll(1, `${json}\n`, stop);
+      // Every image is written by now; only the report of them is lost.
+      await writeAll(1, `${json}\n`, stop).catch((err: Error) => {
+        throw new CliError(`couldn't write the results: ${err.message}`);
+      });
     },
     error(message) {
       console.error(message);

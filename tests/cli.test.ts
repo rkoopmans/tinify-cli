@@ -83,6 +83,25 @@ describe("piped JSON output", () => {
   );
 });
 
+describe("JSON that can't be written", () => {
+  // /dev/full refuses every write with ENOSPC, as a full disk does. Linux only.
+  test.skipIf(!existsSync("/dev/full")).each(["bunBinary", "nodeBin"] as const)(
+    "%s: to a full disk → exit 1, and says so on stderr",
+    (bin) => {
+      const image = touchFile(work, "a.png", 10);
+      const { code, stdout, stderr } = runCli(
+        "bash",
+        ["-c", '"$@" > /dev/full', "bash", built![bin], image, "--dry-run"],
+        { cwd: work, home },
+      );
+      expect(code).toBe(1);
+      expect(stdout).toBe("");
+      expect(stderr).toStartWith("tinify: couldn't write the results: ");
+      expect(stderr).toContain("ENOSPC");
+    },
+  );
+});
+
 describe("stopping while the JSON is written", () => {
   test.each(["bunBinary", "nodeBin"] as const)(
     "%s: a stop while the reader has stopped reading ends tinify at once, by that signal",

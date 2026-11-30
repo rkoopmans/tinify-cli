@@ -463,13 +463,33 @@ describe("writeAll", () => {
     expect(pipe.text()).toBe("res");
   });
 
-  test("any other error stops writing, as console.log does: the output is lost either way", async () => {
+  test("a reader that went away (EPIPE) stops the writing quietly", async () => {
     const write = spyOn(fs, "writeSync").mockImplementation(() => {
       throw Object.assign(new Error("EPIPE: broken pipe"), { code: "EPIPE" });
     });
     try {
       await expect(writeAll(1, "lost\n")).resolves.toBeUndefined();
       expect(write).toHaveBeenCalledTimes(1);
+    } finally {
+      write.mockRestore();
+    }
+  });
+
+  test("any other error, such as a full disk after a partial write, rejects", async () => {
+    let calls = 0;
+    const write = spyOn(fs, "writeSync").mockImplementation(((
+      _fd: number,
+      data: Uint8Array,
+      offset: number,
+    ) => {
+      if (++calls === 1) return Math.min(8, data.length - offset);
+      throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
+    }) as typeof fs.writeSync);
+    try {
+      const err = await writeAll(1, '{"results":[]}\n').catch((e) => e);
+      expect(err.code).toBe("ENOSPC");
+      expect(err.message).toBe("ENOSPC: no space left on device, write");
+      expect(write).toHaveBeenCalledTimes(2);
     } finally {
       write.mockRestore();
     }

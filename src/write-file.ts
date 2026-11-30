@@ -137,8 +137,8 @@ export async function writeFileAtomic(
  * non-blocking pipe, which refuses a write while full (EAGAIN): then this waits a
  * moment for the reader, on a timer so that signal listeners can run meanwhile, and
  * tries again, until `stop` is aborted: then it gives up, leaving the rest unwritten.
- * Any other error (a closed terminal, a reader that went away) stops writing, as
- * console.log does: the output is lost either way.
+ * A reader that went away (EPIPE) ends the writing quietly: no one is left to read the
+ * rest. Any other error, such as a full disk, rejects: the output is incomplete.
  */
 export async function writeAll(fd: number, text: string, stop?: AbortSignal): Promise<void> {
   const data = Buffer.from(text);
@@ -148,7 +148,9 @@ export async function writeAll(fd: number, text: string, stop?: AbortSignal): Pr
     try {
       written += writeSync(fd, data, written);
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "EAGAIN") return;
+      const { code } = err as NodeJS.ErrnoException;
+      if (code === "EPIPE") return;
+      if (code !== "EAGAIN") throw err;
       await sleep(1);
     }
   }

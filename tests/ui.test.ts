@@ -6,6 +6,7 @@ import { clackMock, resetClackMock, silenceConsole } from "./helpers";
 mock.module("@clack/prompts", () => clackMock);
 
 import type { CompressResult, FileFailure } from "../src/compress";
+import { CliError } from "../src/errors";
 import { parseOutputTarget } from "../src/output";
 import { createUI, formatResultLine, isTTY, summaryMessage } from "../src/ui";
 import * as writeFile from "../src/write-file";
@@ -283,6 +284,22 @@ describe("JSON mode", () => {
       stop,
     );
     expect(stdout.mock.calls[0]![2]).toBe(stop);
+  });
+
+  test("JSON that can't be written (a full disk) is an error: tinify then exits 1", async () => {
+    stdout.mockImplementation(() =>
+      Promise.reject(
+        Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" }),
+      ),
+    );
+    const finishing = createUI("json", { progress: true }).finish(
+      { results: [], failures: [] },
+      { output: inPlace },
+    );
+    const err = await finishing.catch((e) => e);
+    expect(err).toBeInstanceOf(CliError);
+    expect(err.exitCode).toBe(1);
+    expect(err.message).toBe("couldn't write the results: ENOSPC: no space left on device, write");
   });
 
   test("error writes to stderr", () => {
