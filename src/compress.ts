@@ -230,7 +230,9 @@ async function compressFile(
   const { filePath, relativePath } = file;
   const { ui } = options;
   const target = options.output;
-  const input = { size: (await stat(filePath)).size, type: mimeForFile(filePath) };
+  const stats = await stat(filePath);
+  const inputMode = stats.mode & 0o777;
+  const input = { size: stats.size, type: mimeForFile(filePath) };
 
   // Whatever would only fail the write, after the upload was paid for, fails now: a
   // subfolder that can't be made, a result that would replace another file, or one
@@ -327,7 +329,7 @@ async function compressFile(
     // the new file is a copy of the original.
     if (destination === "new") {
       job.writing = true;
-      await writeNew(outputPath, await readFile(filePath));
+      await writeNew(outputPath, await readFile(filePath), inputMode);
     }
     ui.verbose(`Completed ${relativePath} in ${Math.round(performance.now() - t0)}ms`);
     return {
@@ -345,7 +347,8 @@ async function compressFile(
     };
   }
   job.writing = true;
-  await (destination === "in-place" ? writeInPlace : writeNew)(outputPath, data);
+  if (destination === "in-place") await writeInPlace(outputPath, data);
+  else await writeNew(outputPath, data, inputMode);
 
   ui.verbose(`Completed ${relativePath} in ${Math.round(performance.now() - t0)}ms`);
 

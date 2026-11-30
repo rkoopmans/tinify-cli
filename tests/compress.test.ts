@@ -65,6 +65,15 @@ beforeEach(() => {
 afterEach(() => cleanDir(dir));
 
 describe("local output", () => {
+  test.skipIf(IS_WINDOWS)("new files take the input's permissions", async () => {
+    const photo = imageFile(dir, "photo.png", 5000);
+    chmodSync(photo.filePath, 0o600);
+    await compressFiles([photo], opts({ convert: "webp" }));
+    expect(statSync(join(dir, "photo.webp")).mode & 0o777).toBe(0o600);
+    await compressFiles([photo], opts({ output: join(dir, "out") }));
+    expect(statSync(join(dir, "out", "photo.png")).mode & 0o777).toBe(0o600);
+  });
+
   test("compresses in place: the API's bytes replace the input, API data is returned", async () => {
     const file = imageFile(dir, "photo.png", 5000);
     t.result.toBuffer.mockImplementation(async () => new Uint8Array([1, 2, 3]));

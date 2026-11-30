@@ -133,7 +133,7 @@ Subfolders are included. Files that aren't a supported image are skipped. A file
 
 ### Without overwriting the originals
 
-Use `--output` to write results to a different folder. The originals are left untouched.
+Use `--output` to write results to a different folder. The originals are left untouched. New files (here, or converted ones next to the original) get the original's permissions.
 
 ```bash
 tinify ./images --output=./compressed

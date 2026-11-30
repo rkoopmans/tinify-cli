@@ -265,6 +265,12 @@ describe("writeInPlace", () => {
 });
 
 describe("writeNew", () => {
+  test.skipIf(IS_WINDOWS)("creates the file with the given mode", async () => {
+    const path = join(dir, "new.png");
+    await writeNew(path, new Uint8Array(3), 0o600);
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+  });
+
   let dir: string;
   beforeEach(() => {
     dir = tempDir();

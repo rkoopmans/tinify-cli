@@ -35,12 +35,13 @@ export async function writeInPlace(path: string, data: Uint8Array): Promise<void
 
 /**
  * Creates `path` with `data`, failing with OutputExistsError if it exists. If the
- * write fails, the partial file is removed.
+ * write fails, the partial file is removed. `mode` is the new file's permission bits
+ * (the umask still applies).
  */
-export async function writeNew(path: string, data: Uint8Array): Promise<void> {
+export async function writeNew(path: string, data: Uint8Array, mode?: number): Promise<void> {
   let handle;
   try {
-    handle = await open(path, "wx");
+    handle = await open(path, "wx", mode);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "EEXIST") throw new OutputExistsError(path);
     throw err;

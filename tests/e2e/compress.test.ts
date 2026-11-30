@@ -141,6 +141,16 @@ describe.each(BUILDS)("%s", (build) => {
   });
 
   describe("in place", () => {
+    test.skipIf(IS_WINDOWS)("a 0600 image's new files are 0600 too", async () => {
+      const s = e().sandbox();
+      const a = writeImage(s.path("a.png"));
+      chmodSync(a, 0o600);
+      expect((await s.tinify([a, "--convert=webp"])).code).toBe(0);
+      expect(statSync(s.path("a.webp")).mode & 0o777).toBe(0o600);
+      expect((await s.tinify([a, `--output=${s.path("out")}`])).code).toBe(0);
+      expect(statSync(s.path("out", "a.png")).mode & 0o777).toBe(0o600);
+    });
+
     test.skipIf(IS_WINDOWS)("permission bits are kept", async () => {
       const s = e().sandbox();
       const a = writeImage(s.path("a.png"));
