@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { join } from "node:path";
 
 import { clackMock, resetClackMock, silenceConsole } from "./helpers";
 
@@ -107,6 +108,34 @@ describe("formatResultLine", () => {
       const r = makeResult({ outputPath: "s3://bucket/photo.png", output: NO_OUTPUT });
       expect(formatResultLine(r, { dryRun, output: toS3 })).toBe(
         "photo.png → s3://bucket/photo.png  10 KB",
+      );
+    });
+
+    const toWeb = parseOutputTarget("web");
+    test("--output folder → the path it would be written to", () => {
+      const r = makeResult({
+        outputPath: join(process.cwd(), "web", "photo.png"),
+        output: NO_OUTPUT,
+      });
+      expect(formatResultLine(r, { dryRun, output: toWeb })).toBe(
+        `photo.png → ${join("web", "photo.png")}  10 KB`,
+      );
+    });
+
+    test("--output folder and converting → the converted path", () => {
+      const r = makeResult({
+        outputPath: join(process.cwd(), "web", "photo.webp"),
+        output: NO_OUTPUT,
+      });
+      expect(formatResultLine(r, { dryRun, output: toWeb })).toBe(
+        `photo.png → ${join("web", "photo.webp")}  10 KB`,
+      );
+    });
+
+    test("--output folder and --convert=best → says the API picks the format", () => {
+      const r = makeResult({ outputPath: null, output: NO_OUTPUT });
+      expect(formatResultLine(r, { dryRun, output: toWeb })).toBe(
+        "photo.png → (format chosen by Tinify)  10 KB",
       );
     });
   });

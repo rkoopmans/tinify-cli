@@ -1,4 +1,4 @@
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 
 import * as clack from "@clack/prompts";
 
@@ -41,7 +41,12 @@ export function formatResultLine(r: CompressResult, options: LineOptions): strin
     return options.dryRun ? `${line}  ${formatBytes(r.input.size)}` : line;
   }
   if (options.dryRun) {
-    const dest = r.outputPath === null ? " → (format chosen by Tinify)" : arrow(renamedTo(r));
+    // With --output, the result goes to a folder: show the path it would be written to.
+    const to =
+      options.output.kind === "dir" && r.outputPath !== null
+        ? relative(process.cwd(), r.outputPath)
+        : renamedTo(r);
+    const dest = r.outputPath === null ? " → (format chosen by Tinify)" : arrow(to);
     return `${name}${dest}  ${formatBytes(r.input.size)}`;
   }
   if (r.unchanged) {
