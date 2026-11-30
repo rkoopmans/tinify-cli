@@ -3,11 +3,11 @@
  * needs the fake to compress: compress.test.ts does that.
  */
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import pkg from "../../package.json";
-import { IS_WINDOWS, touchFile } from "../helpers";
+import { IS_ROOT, IS_WINDOWS, touchFile } from "../helpers";
 import { ACCEPTED_KEY, REJECTED_KEY } from "./fake-api";
 import { BUILDS, parseReport } from "./harness";
 import { type Sandbox, useE2E } from "./setup";
@@ -76,6 +76,29 @@ describe.each(BUILDS)("%s", (build) => {
     expect(stderr).toContain("no API key found");
     expect(stderr).toContain("tinify config --key=<key>");
   });
+
+  test("a config.json that isn't JSON is named in the error", async () => {
+    const s = e().sandbox();
+    mkdirSync(dirname(configFile(s)), { recursive: true });
+    writeFileSync(configFile(s), "{");
+    const { code, stderr } = await s.tinify([touchFile(s.work, "a.png", 10)], NO_KEY);
+    expect(code).toBe(1);
+    expect(stderr).toContain(`can't read the API key from ${configFile(s)}`);
+  });
+
+  test.skipIf(IS_WINDOWS || IS_ROOT)(
+    "a config.json that can't be read is named in the error",
+    async () => {
+      const s = e().sandbox();
+      mkdirSync(dirname(configFile(s)), { recursive: true });
+      writeFileSync(configFile(s), '{"api_key":"k"}');
+      chmodSync(configFile(s), 0o000);
+      const { code, stderr } = await s.tinify([touchFile(s.work, "a.png", 10)], NO_KEY);
+      expect(code).toBe(1);
+      expect(stderr).toContain(`can't read the API key from ${configFile(s)}`);
+      expect(stderr).toContain("EACCES");
+    },
+  );
 
   test("config --key saves the key in ~/.config/tinify, readable only by you", async () => {
     const s = e().sandbox();

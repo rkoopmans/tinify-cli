@@ -19,12 +19,26 @@ export async function getApiKey(dir = configDir()): Promise<string> {
   const envKey = process.env.TINIFY_API_KEY;
   if (envKey) return envKey;
 
+  const file = configFile(dir);
+  let raw: string | undefined;
   try {
-    const raw = await readFile(configFile(dir), "utf-8");
-    // Editors such as Notepad on Windows may save it with a byte-order mark, which JSON.parse rejects.
-    const config = JSON.parse(raw.replace(/^﻿/, ""));
-    if (config.api_key) return config.api_key;
-  } catch {}
+    raw = await readFile(file, "utf-8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw new CliError(`can't read the API key from ${file}: ${(err as Error).message}`);
+    }
+  }
+
+  if (raw !== undefined) {
+    let config: { api_key?: string } | null;
+    try {
+      // Editors such as Notepad on Windows may save it with a byte-order mark, which JSON.parse rejects.
+      config = JSON.parse(raw.replace(/^\uFEFF/, ""));
+    } catch {
+      throw new CliError(`can't read the API key from ${file}: it isn't valid JSON`);
+    }
+    if (config?.api_key) return config.api_key;
+  }
 
   throw new CliError(
     "no API key found. Set one of:\n" +

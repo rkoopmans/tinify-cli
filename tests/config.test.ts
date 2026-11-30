@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { configFile, getApiKey, setApiKey } from "../src/config";
 import { CliError } from "../src/errors";
-import { cleanDir, IS_WINDOWS, setEnv, tempDir } from "./helpers";
+import { cleanDir, IS_ROOT, IS_WINDOWS, setEnv, tempDir } from "./helpers";
 
 let dir: string;
 let restoreEnv: () => void;
@@ -58,6 +58,29 @@ describe("getApiKey", () => {
     writeConfig({ other: "value" });
     await expect(getApiKey(dir)).rejects.toThrow(CliError);
   });
+
+  test.each([
+    ["{", "broken"],
+    ["", "empty"],
+  ])("a config file that isn't valid JSON (%p, %s) → names the file", async (text) => {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(configFile(dir), text);
+    await expect(getApiKey(dir)).rejects.toThrow(
+      `can't read the API key from ${configFile(dir)}: it isn't valid JSON`,
+    );
+  });
+
+  test.skipIf(IS_WINDOWS || IS_ROOT)(
+    "an unreadable config file → names the file and the reason",
+    async () => {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(configFile(dir), '{"api_key":"k"}');
+      chmodSync(configFile(dir), 0o000);
+      await expect(getApiKey(dir)).rejects.toThrow(
+        /can't read the API key from .*config\.json: .*EACCES/,
+      );
+    },
+  );
 });
 
 describe("setApiKey", () => {
