@@ -94,6 +94,10 @@ export async function resolveFiles(
 
     if (info.isDirectory()) {
       const realInput = await realPath(absPath);
+      if (skipRealDir !== undefined && realInput === skipRealDir) {
+        warn(`tinify: skipping ${input}: it's the --output folder`);
+        continue;
+      }
       const walked: WalkedFile[] = [];
       await walkDir(absPath, realInput, { skipRealDir, verbose: options.verbose }, walked);
       for (const f of walked) add(f.filePath, f.realPath, relative(absPath, f.filePath));

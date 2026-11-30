@@ -218,6 +218,36 @@ describe.each(BUILDS)("%s", (build) => {
   });
 
   // The rename takes the name on disk, not the argument's spelling.
+  test("photos/* --output=photos/min, run twice: nothing in photos/min is compressed again", async () => {
+    const s = e().sandbox();
+    const photos = s.path("photos");
+    buildTree(photos, { "a.png": image(), "b.png": image() });
+    const out = join(photos, "min");
+    checkedRun(await s.tinify([photos, `--output=${out}`]), { codes: [0] });
+    const before = snapshot(out);
+    const uploadsBefore = uploads();
+    // What a shell passes for photos/*: every entry, the --output folder included.
+    const glob = readdirSync(photos)
+      .toSorted()
+      .map((name) => join(photos, name));
+    const second = await s.tinify([...glob, `--output=${out}`]);
+    expect(second.stderr).toContain(`skipping ${out}: it's the --output folder`);
+    checkedRun(second, { codes: [1], known: /already exists/ });
+    expect(uploads()).toBe(uploadsBefore);
+    expect(snapshot(out)).toEqual(before);
+  });
+
+  test("--output naming the only input folder: skipped, nothing to compress", async () => {
+    const s = e().sandbox();
+    const photos = s.path("photos");
+    buildTree(photos, { "a.png": image() });
+    const { code, stderr } = await s.tinify([photos, `--output=${photos}`]);
+    expect(code).toBe(1);
+    expect(stderr).toContain("it's the --output folder");
+    expect(stderr).toContain("no valid image files found");
+    expect(e().api.requests).toHaveLength(0);
+  });
+
   test.skipIf(OS === "linux")(
     "compressing a file named in another case keeps its on-disk name",
     async () => {

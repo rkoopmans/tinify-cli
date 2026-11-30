@@ -129,7 +129,7 @@ tinify logo.png header.jpg icon.webp
 tinify ./images
 ```
 
-Subfolders are included. Files that aren't a supported image are skipped. A file named twice, or included by overlapping arguments such as `./images ./images/icons`, is only compressed once. An `--output` folder inside it is skipped, so `tinify ./images --output=./images/min` run twice doesn't compress its own results again.
+Subfolders are included. Files that aren't a supported image are skipped. A file named twice, or included by overlapping arguments such as `./images ./images/icons`, is only compressed once. An `--output` folder is never compressed, whether it's inside a folder you name or named itself (as `tinify ./images/* --output=./images/min` does), so a second run doesn't compress its own results again. `--output` naming the folder itself leaves nothing to compress; plain `tinify ./images` compresses in place.
 
 ### Without overwriting the originals
 

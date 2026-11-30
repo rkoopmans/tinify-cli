@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { mkdirSync, symlinkSync } from "node:fs";
 import * as fsp from "node:fs/promises";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 
 import { CliError } from "../src/errors";
 import { realPath, resolveFiles } from "../src/files";
@@ -125,12 +125,30 @@ describe("resolveFiles", () => {
       expect(viaDots.map((f) => f.relativePath)).toEqual(["a.png"]);
     });
 
-    test("named as an input itself, it is walked", async () => {
-      touchFile(dir, "photos/a.png");
+    test("named as an input itself, it is skipped with a warning", async () => {
+      const a = touchFile(dir, "photos/a.png");
       touchFile(dir, "photos/min/a.png");
       const min = join(dir, "photos", "min");
-      const files = await resolveFiles([min], warn, { outputDir: min });
-      expect(files.map((f) => f.relativePath)).toEqual(["a.png"]);
+      const files = await resolveFiles([a, min], warn, { outputDir: min });
+      expect(files.map((f) => f.filePath)).toEqual([a]);
+      expect(warn).toHaveBeenCalledWith(`tinify: skipping ${min}: it's the --output folder`);
+    });
+
+    test("also when --output has a trailing separator", async () => {
+      const a = touchFile(dir, "photos/a.png");
+      touchFile(dir, "photos/min/a.png");
+      const min = join(dir, "photos", "min");
+      const files = await resolveFiles([a, min], warn, { outputDir: min + sep });
+      expect(files.map((f) => f.filePath)).toEqual([a]);
+    });
+
+    test("the --output folder as the only input leaves nothing to compress", async () => {
+      const min = join(dir, "photos", "min");
+      touchFile(dir, "photos/min/a.png");
+      await expect(resolveFiles([min], warn, { outputDir: min })).rejects.toThrow(
+        "no valid image files found",
+      );
+      expect(warn).toHaveBeenCalledWith(`tinify: skipping ${min}: it's the --output folder`);
     });
   });
 
