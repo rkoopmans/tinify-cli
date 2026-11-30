@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, type Mock, mock, spyOn, test } from "bun:test";
 import {
   chmodSync,
   existsSync,
@@ -22,7 +22,7 @@ import { type CompressOptions, compressFiles } from "../src/compress";
 import { CliError } from "../src/errors";
 import { parseOutputTarget } from "../src/output";
 
-const { AccountError, ClientError } = tinifyMock.default;
+const { AccountError, ClientError, ConnectionError } = tinifyMock.default;
 
 const root = process.getuid?.() === 0;
 
@@ -293,7 +293,10 @@ describe("writing the result", () => {
       const c = imageFile(dir, "c.png");
       chmodSync(locked, 0o555);
       try {
-        const { failures, results } = await compressFiles([a, b, c], opts({ convert: "webp" }));
+        const { failures, results, stopped } = await compressFiles(
+          [a, b, c],
+          opts({ convert: "webp" }),
+        );
         expect(t.default.fromFile).toHaveBeenCalledTimes(1);
         expect(t.default.fromFile).toHaveBeenCalledWith(c.filePath);
         expect(failures).toEqual([
@@ -301,7 +304,7 @@ describe("writing the result", () => {
           { path: "b.png", message: `the folder ${locked} is not writable (EACCES)` },
         ]);
         expect(results.map((r) => r.relativePath)).toEqual(["c.png"]);
-        expect(ui.error).not.toHaveBeenCalledWith(expect.stringContaining("not processed"));
+        expect(stopped).toBeUndefined();
       } finally {
         chmodSync(locked, 0o755);
       }
@@ -318,12 +321,12 @@ describe("writing the result", () => {
       return realAccess(path, mode);
     });
     try {
-      const { failures, results } = await compressFiles([a, ...others], opts());
+      const { failures, results, stopped } = await compressFiles([a, ...others], opts());
       expect(failures).toHaveLength(1);
       expect(failures[0]!.path).toBe("a.png");
       expect(failures[0]!.message).not.toStartWith("not processed:");
       expect(results.map((r) => r.relativePath)).toEqual(["b.png", "c.png", "d.png"]);
-      expect(ui.error).not.toHaveBeenCalledWith(expect.stringContaining("not processed"));
+      expect(stopped).toBeUndefined();
     } finally {
       spy.mockRestore();
     }
@@ -528,11 +531,14 @@ describe("local destination is checked before anything is uploaded", () => {
         Promise.reject(Object.assign(new Error(`${code}: can't write`), { code })),
       );
 
-      const { failures } = await compressFiles(files, opts({ output: join(dir, "out") }));
+      const { failures, stopped } = await compressFiles(files, opts({ output: join(dir, "out") }));
 
       expect(t.default.fromFile).toHaveBeenCalledTimes(2); // the two already in flight
       expect(failures.at(-1)!.message).toStartWith("not processed: can't write results");
-      expect(ui.error).toHaveBeenCalledWith(expect.stringContaining("not processed"));
+      expect(stopped).toEqual({
+        reason: `can't write results (${code}: can't write)`,
+        notProcessed: 2,
+      });
     },
   );
 });
@@ -621,14 +627,20 @@ describe("S3 output", () => {
       throw new ClientError("Access Denied", 403);
     });
 
-    const { results, failures } = await compressFiles(files, opts({ output: "s3://b/x/" }));
+    const { results, failures, stopped } = await compressFiles(
+      files,
+      opts({ output: "s3://b/x/" }),
+    );
 
     expect(t.default.fromFile).toHaveBeenCalledTimes(1);
     expect(results).toEqual([]);
     expect(failures.map((f) => f.path)).toEqual(["a.png", "b.png", "c.png"]);
     expect(failures[0]!.message).toBe("Access Denied");
     expect(failures[1]!.message).toStartWith("not processed: first S3 upload failed");
-    expect(ui.error).toHaveBeenCalledWith(expect.stringContaining("2 file(s) not processed"));
+    expect(stopped).toEqual({
+      reason: expect.stringMatching(/^first S3 upload failed \(Access Denied\)/),
+      notProcessed: 2,
+    });
     expect(ui.finish).toHaveBeenCalledTimes(1);
   });
 
@@ -639,11 +651,14 @@ describe("S3 output", () => {
       return t.source;
     });
 
-    const { results, failures } = await compressFiles(files, opts({ output: "s3://b/x/" }));
+    const { results, failures, stopped } = await compressFiles(
+      files,
+      opts({ output: "s3://b/x/" }),
+    );
 
     expect(results.map((r) => r.relativePath)).toEqual(["b.png", "c.png"]);
     expect(failures.map((f) => f.path)).toEqual(["broken.png"]);
-    expect(ui.error).not.toHaveBeenCalled();
+    expect(stopped).toBeUndefined();
   });
 
   test("uploads go one at a time until the first succeeds, then two at a time", async () => {
@@ -675,12 +690,15 @@ describe("S3 output", () => {
       return t.meta;
     });
 
-    const { results, failures } = await compressFiles(files, opts({ output: "s3://b/x/" }));
+    const { results, failures, stopped } = await compressFiles(
+      files,
+      opts({ output: "s3://b/x/" }),
+    );
 
     expect(t.default.fromFile).toHaveBeenCalledTimes(4);
     expect(results).toHaveLength(3);
     expect(failures).toHaveLength(1);
-    expect(ui.error).not.toHaveBeenCalled();
+    expect(stopped).toBeUndefined();
   });
 });
 
@@ -707,14 +725,19 @@ describe("errors", () => {
       throw new AccountError("Your monthly limit has been exceeded", 429);
     });
 
-    const { results, failures } = await compressFiles(files, opts());
+    const { results, failures, stopped } = await compressFiles(files, opts());
 
     // The two uploads already in flight fail; the other two are never sent.
     expect(t.default.fromFile).toHaveBeenCalledTimes(2);
     expect(results).toEqual([]);
     expect(failures.map((f) => f.path)).toEqual(["a.png", "b.png", "c.png", "d.png"]);
     expect(failures[3]!.message).toStartWith("not processed: Tinify rejected the request");
-    expect(ui.error).toHaveBeenCalledWith(expect.stringContaining("2 file(s) not processed"));
+    // The stop message comes from finish(), once the progress bar has stopped.
+    expect(stopped).toEqual({
+      reason: "Tinify rejected the request: Your monthly limit has been exceeded",
+      notProcessed: 2,
+    });
+    expect(ui.error).not.toHaveBeenCalled();
   });
 });
 
@@ -744,6 +767,220 @@ describe("concurrency", () => {
     expect(events.indexOf("start b.png")).toBeLessThan(events.indexOf("end slow.png"));
     // Results are reported in input order, not completion order.
     expect(results.map((r) => r.relativePath)).toEqual(["slow.png", "a.png", "b.png", "c.png"]);
+  });
+});
+
+/**
+ * The uploads of the images named in `held` don't finish until the returned function
+ * is called; the others finish at once.
+ */
+function holdUploads(...held: string[]): () => Promise<void> {
+  const waiting: Array<() => void> = [];
+  t.default.fromFile.mockImplementation((path?: string) => {
+    if (!held.includes(basename(path ?? ""))) return t.source;
+    const upload = Promise.withResolvers<Uint8Array>();
+    waiting.push(() => upload.resolve(new Uint8Array(1000)));
+    const source = {
+      ...t.source,
+      result: () => ({ ...t.result, toBuffer: () => upload.promise }),
+    };
+    return { ...source, convert: () => source } as never;
+  });
+  return async () => {
+    for (const finish of waiting) finish();
+    await Bun.sleep(0); // the jobs that were waiting run on
+  };
+}
+
+describe("stopping", () => {
+  const realOpen = fsp.open;
+  let controller: AbortController;
+  /** Every file opened for writing. */
+  let open: Mock<typeof fsp.open>;
+
+  beforeEach(() => {
+    controller = new AbortController();
+    open = spyOn(fsp, "open");
+  });
+
+  afterEach(() => open.mockRestore());
+
+  test("an abort stops at once: images still uploading are never written later, the rest are not processed", async () => {
+    const files = ["a.png", "b.png", "c.png"].map((n) => imageFile(dir, n));
+    const releaseUploads = holdUploads("b.png", "c.png");
+    ui.onFileComplete = mock(() => controller.abort()); // a.png is done
+
+    const summary = await compressFiles(
+      files,
+      opts({ convert: "webp", signal: controller.signal }),
+    );
+    await releaseUploads();
+
+    expect(existsSync(join(dir, "b.webp"))).toBe(false);
+    expect(existsSync(join(dir, "c.webp"))).toBe(false);
+    expect(open.mock.calls.map(([path]) => path)).toEqual([join(dir, "a.webp")]);
+    expect(summary.failures).toEqual([
+      { path: "b.png", message: "not processed: interrupted" },
+      { path: "c.png", message: "not processed: interrupted" },
+    ]);
+    expect(summary.stopped).toEqual({ reason: "interrupted", notProcessed: 2 });
+    expect(ui.onFileComplete).toHaveBeenCalledTimes(1);
+    expect(ui.onFileError).not.toHaveBeenCalled();
+  });
+
+  test("an abort waits for a write already in progress", async () => {
+    const files = ["a.png", "b.png"].map((n) => imageFile(dir, n));
+    const releaseUploads = holdUploads("b.png");
+    const data = new Uint8Array(1000).fill(7);
+    t.result.toBuffer.mockImplementation(async () => data);
+    open.mockImplementationOnce(async (...args) => {
+      controller.abort(); // while a.webp is being written
+      return realOpen(...args);
+    });
+
+    const summary = await compressFiles(
+      files,
+      opts({ convert: "webp", signal: controller.signal }),
+    );
+    const written = readFileSync(join(dir, "a.webp"));
+    await releaseUploads();
+
+    expect(written).toEqual(Buffer.from(data));
+    expect(summary.results.map((r) => r.relativePath)).toEqual(["a.png"]);
+    expect(summary.failures).toEqual([{ path: "b.png", message: "not processed: interrupted" }]);
+    expect(summary.stopped).toEqual({ reason: "interrupted", notProcessed: 1 });
+    // Once the write starts, nothing but the write is left to wait for.
+    const writeStarted = open.mock.invocationCallOrder[0]!;
+    for (const fetch of [t.result.size, t.result.mediaType, t.result.width, t.result.height]) {
+      expect(fetch.mock.invocationCallOrder[0]).toBeLessThan(writeStarted);
+    }
+  });
+
+  test("a write that fails after the abort doesn't change why the run stopped", async () => {
+    const files = ["a.png", "b.png"].map((n) => imageFile(dir, n));
+    const releaseUploads = holdUploads("b.png");
+    open.mockImplementationOnce(async () => {
+      controller.abort(); // as a.webp's write starts, which then finds the disk full
+      throw Object.assign(new Error("ENOSPC: no space left"), { code: "ENOSPC" });
+    });
+
+    const summary = await compressFiles(
+      files,
+      opts({ convert: "webp", signal: controller.signal }),
+    );
+    await releaseUploads();
+
+    expect(summary.failures).toEqual([
+      { path: "a.png", message: "ENOSPC: no space left" },
+      { path: "b.png", message: "not processed: interrupted" },
+    ]);
+    expect(summary.stopped).toEqual({ reason: "interrupted", notProcessed: 1 });
+  });
+
+  test("aborted before the run: nothing is uploaded, every image is not processed", async () => {
+    const files = ["a.png", "b.png"].map((n) => imageFile(dir, n));
+    const stat = spyOn(fsp, "stat");
+    controller.abort();
+    try {
+      const summary = await compressFiles(files, opts({ signal: controller.signal }));
+
+      expect(t.default.fromFile).not.toHaveBeenCalled();
+      expect(stat).not.toHaveBeenCalled(); // no image is even started
+      expect(summary.results).toEqual([]);
+      expect(summary.failures).toEqual([
+        { path: "a.png", message: "not processed: interrupted" },
+        { path: "b.png", message: "not processed: interrupted" },
+      ]);
+      expect(summary.stopped).toEqual({ reason: "interrupted", notProcessed: 2 });
+    } finally {
+      stat.mockRestore();
+    }
+  });
+
+  test.each([false, true])(
+    "an image still in its checks when the run is interrupted goes no further (dry run: %p)",
+    async (dryRun) => {
+      const photo = imageFile(dir, "photo.png");
+      const checking = Promise.withResolvers<void>();
+      const checked = Promise.withResolvers<void>();
+      const realAccess = fsp.access;
+      const access = spyOn(fsp, "access").mockImplementation((path, mode) => {
+        if (path !== photo.filePath) return realAccess(path, mode);
+        checking.resolve();
+        return checked.promise; // photo.png is writable, once the test says so
+      });
+      try {
+        const run = compressFiles([photo], opts({ dryRun, signal: controller.signal }));
+        await checking.promise;
+        controller.abort();
+        checked.resolve();
+        await Bun.sleep(0);
+        const summary = await run;
+
+        expect(t.default.fromFile).not.toHaveBeenCalled();
+        expect(summary.results).toEqual([]);
+        expect(summary.failures).toEqual([
+          { path: "photo.png", message: "not processed: interrupted" },
+        ]);
+        expect(ui.verbose).not.toHaveBeenCalled();
+      } finally {
+        access.mockRestore();
+      }
+    },
+  );
+
+  test("an abort while every slot is uploading returns at once; uploads settling later change nothing", async () => {
+    const files = ["a.png", "b.png", "c.png"].map((n) => imageFile(dir, n));
+    const uploads: Array<PromiseWithResolvers<Uint8Array<ArrayBuffer>>> = [];
+    t.result.toBuffer.mockImplementation(() => {
+      const upload = Promise.withResolvers<Uint8Array<ArrayBuffer>>();
+      if (uploads.push(upload) === 2) controller.abort(); // both slots are uploading
+      return upload.promise;
+    });
+
+    const summary = await compressFiles(files, opts({ signal: controller.signal }));
+    uploads[0]!.reject(new ConnectionError("connection reset"));
+    uploads[1]!.resolve(new Uint8Array(1000));
+    await Bun.sleep(0);
+
+    expect(t.default.fromFile).toHaveBeenCalledTimes(2);
+    expect(summary.failures).toEqual(
+      ["a.png", "b.png", "c.png"].map((path) => ({ path, message: "not processed: interrupted" })),
+    );
+    expect(summary.stopped).toEqual({ reason: "interrupted", notProcessed: 3 });
+    expect(open).not.toHaveBeenCalled();
+    expect(ui.onFileError).not.toHaveBeenCalled();
+    expect(ui.onFileComplete).not.toHaveBeenCalled();
+    expect(ui.finish).toHaveBeenCalledTimes(1);
+  });
+
+  test("an S3 upload that finishes after an interrupted run returns is dropped silently", async () => {
+    const restoreEnv = setEnv({
+      AWS_ACCESS_KEY_ID: "AKID",
+      AWS_SECRET_ACCESS_KEY: "SECRET",
+      AWS_REGION: "eu-west-1",
+    });
+    const stored = Promise.withResolvers<number>();
+    t.source.store.mockImplementation(() => {
+      controller.abort(); // while photo.png is being stored
+      return { width: () => stored.promise, height: () => stored.promise } as never;
+    });
+    try {
+      const summary = await compressFiles(
+        [imageFile(dir, "photo.png")],
+        opts({ output: "s3://b/x/", signal: controller.signal }),
+      );
+      stored.resolve(800);
+      await Bun.sleep(0);
+
+      expect(summary.failures).toEqual([
+        { path: "photo.png", message: "not processed: interrupted" },
+      ]);
+      expect(ui.verbose).not.toHaveBeenCalledWith(expect.stringContaining("Completed"));
+      expect(ui.onFileComplete).not.toHaveBeenCalled();
+    } finally {
+      restoreEnv();
+    }
   });
 });
 

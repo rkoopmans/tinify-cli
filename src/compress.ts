@@ -28,6 +28,11 @@ export interface CompressOptions {
   resize?: ResizeOptions;
   dryRun?: boolean;
   ui: UI;
+  /**
+   * Interrupts the run: no new image is started, uploads in flight are dropped, and
+   * only the writes in progress are waited for. compressFiles never writes after it returns.
+   */
+  signal?: AbortSignal;
 }
 
 /** Mirrors the Tinify API response shape, plus path metadata for CLI use. */
@@ -53,6 +58,8 @@ export interface FileFailure {
 export interface CompressSummary {
   results: CompressResult[];
   failures: FileFailure[];
+  /** Set when the run stopped with images left: why, and how many weren't processed. */
+  stopped?: { reason: string; notProcessed: number };
 }
 
 const CONCURRENCY = 2;
@@ -64,6 +71,16 @@ interface Job {
   file: ResolvedFile;
   /** Null when converting locally with --convert=best: the API picks the extension. */
   outputPath: string | null;
+  /** Set once its result is being written: an interrupted run waits for it. */
+  writing: boolean;
+}
+
+/** The run was interrupted before this image's upload or write: it is not processed. */
+class InterruptedError extends Error {
+  constructor() {
+    super("interrupted");
+    this.name = "InterruptedError";
+  }
 }
 
 /**
@@ -208,6 +225,9 @@ async function compressFile(
     else await checkFolderWritable(dirname(resolveOutputPath(file, target)));
   }
 
+  // An image still in these checks when the run is interrupted is never uploaded.
+  if (options.signal?.aborted) throw new InterruptedError();
+
   if (options.dryRun) {
     ui.verbose(`[dry-run] ${relativePath} (${formatBytes(input.size)})`);
     return { input, output: NO_OUTPUT, path: filePath, outputPath: job.outputPath, relativePath };
@@ -240,6 +260,8 @@ async function compressFile(
       path,
     });
     const [width, height] = await Promise.all([meta.width(), meta.height()]);
+    // Stored after the run was interrupted: dropped, like any upload still in flight.
+    if (options.signal?.aborted) throw new InterruptedError();
     ui.verbose(`Completed ${relativePath} in ${Math.round(performance.now() - t0)}ms`);
     return {
       input,
@@ -263,14 +285,18 @@ async function compressFile(
   }
 
   const data = await result.toBuffer();
-  await (destination === "in-place" ? writeInPlace : writeNew)(outputPath, data);
-
   const [size, type, width, height] = await Promise.all([
     result.size(),
     result.mediaType(),
     result.width(),
     result.height(),
   ]);
+
+  // Once the write starts, nothing but the write is left, and an interrupted run waits
+  // for it: no image is left half-written. Before that, an interruption drops the result.
+  if (options.signal?.aborted) throw new InterruptedError();
+  job.writing = true;
+  await (destination === "in-place" ? writeInPlace : writeNew)(outputPath, data);
 
   ui.verbose(`Completed ${relativePath} in ${Math.round(performance.now() - t0)}ms`);
 
@@ -315,7 +341,7 @@ export async function compressFiles(
     const outputPath = plannedOutputPath(file, options);
     try {
       if (outputPath !== null) claims.claim(outputPath, file);
-      jobs.push({ index, file, outputPath });
+      jobs.push({ index, file, outputPath, writing: false });
     } catch (err) {
       fail(index, file, toError(err));
     }
@@ -327,44 +353,83 @@ export async function compressFiles(
   // one per file.
   let probingS3 = s3 !== undefined && !options.dryRun;
   let stopReason: string | undefined;
+  // Set once the summary is taken: jobs that settle later change nothing.
+  let finished = false;
 
   const run = async (job: Job) => {
     try {
       const result = await compressFile(job, options, claims, s3);
+      if (finished) return;
       done.push([job.index, result]);
       ui.onFileComplete(result);
       probingS3 = false;
     } catch (e) {
+      // An interrupted job records nothing: it is reported as not processed.
+      if (finished || e instanceof InterruptedError) return;
       const err = toError(e);
       fail(job.index, job.file, err);
       stopReason ??= abortReason(err, probingS3);
     }
   };
 
-  const running = new Set<Promise<void>>();
+  const { signal } = options;
+  const interrupted = whenAborted(signal);
+  const running = new Map<Job, Promise<void>>();
   let next = 0;
-  while (next < jobs.length) {
-    if (stopReason !== undefined) break;
-    if (running.size >= (probingS3 ? 1 : CONCURRENCY)) {
-      await Promise.race(running);
-      continue;
+  try {
+    while (next < jobs.length) {
+      if (signal?.aborted) stopReason ??= "interrupted";
+      if (stopReason !== undefined) break;
+      if (running.size >= (probingS3 ? 1 : CONCURRENCY)) {
+        await Promise.race([...running.values(), interrupted.promise]);
+        continue;
+      }
+      const job = jobs[next++];
+      if (!job) break;
+      running.set(
+        job,
+        run(job).finally(() => running.delete(job)),
+      );
     }
-    const job = jobs[next++];
-    if (!job) break;
-    const task: Promise<void> = run(job).finally(() => running.delete(task));
-    running.add(task);
+    // Every job settles, or the run is interrupted: then only the writes in progress
+    // are waited for, not the uploads in flight.
+    await Promise.race([Promise.all(running.values()), interrupted.promise]);
+    if (signal?.aborted) stopReason ??= "interrupted";
+    await Promise.all([...running].filter(([job]) => job.writing).map(([, task]) => task));
+  } finally {
+    interrupted.stop();
   }
-  await Promise.all(running);
 
+  // Started but unsettled: interrupted. Never started: stopped before them.
+  const settled = new Set([...done, ...failed].map(([index]) => index));
+  const unsettled = jobs.slice(0, next).filter((job) => !settled.has(job.index));
   const skipped = jobs.slice(next);
-  if (stopReason !== undefined && skipped.length > 0) {
-    ui.error(`tinify: ${stopReason}. Stopped; ${skipped.length} file(s) not processed.`);
-    for (const { index, file } of skipped) {
-      failed.push([index, { path: file.relativePath, message: `not processed: ${stopReason}` }]);
-    }
-  }
+  const reason = stopReason ?? "interrupted";
+  const notProcessed = (job: Job, why: string) =>
+    failed.push([job.index, { path: job.file.relativePath, message: `not processed: ${why}` }]);
+  for (const job of unsettled) notProcessed(job, "interrupted");
+  for (const job of skipped) notProcessed(job, reason);
 
-  const summary = { results: byIndex(done), failures: byIndex(failed) };
+  finished = true;
+  const left = unsettled.length + skipped.length;
+  const summary: CompressSummary = { results: byIndex(done), failures: byIndex(failed) };
+  if (left > 0) summary.stopped = { reason, notProcessed: left };
   ui.finish(summary, options);
   return summary;
+}
+
+/** Resolves when `signal` aborts, never without one; `stop` removes its listener. */
+function whenAborted(signal: AbortSignal | undefined): { promise: Promise<void>; stop(): void } {
+  let onAbort: (() => void) | undefined;
+  const promise = new Promise<void>((resolve) => {
+    onAbort = () => resolve();
+    if (signal?.aborted) resolve();
+    else signal?.addEventListener("abort", onAbort, { once: true });
+  });
+  return {
+    promise,
+    stop() {
+      if (onAbort) signal?.removeEventListener("abort", onAbort);
+    },
+  };
 }

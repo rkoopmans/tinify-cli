@@ -14,7 +14,6 @@ export interface UI {
   onFileError(filePath: string, error: Error): void;
   finish(summary: CompressSummary, options: SummaryOptions): void;
   error(message: string): void;
-  /** Something the user should know about a file that was still processed. */
   verbose(message: string): void;
 }
 
@@ -65,13 +64,19 @@ export function summaryMessage(count: number, options: SummaryOptions, savedByte
   return `${count} ${img} compressed, saved ${formatBytes(savedBytes)} total`;
 }
 
+/** Why the run stopped with images left, and how many. */
+function stopMessage({ reason, notProcessed }: NonNullable<CompressSummary["stopped"]>): string {
+  return `tinify: ${reason}. Stopped; ${notProcessed} file(s) not processed.`;
+}
+
 function createJsonUI(isVerbose: boolean): UI {
   const log: string[] = [];
   return {
     start() {},
     onFileComplete() {},
     onFileError() {},
-    finish({ results, failures }, options) {
+    finish({ results, failures, stopped }, options) {
+      if (stopped) console.error(stopMessage(stopped));
       // One shape always: scripts pipe to `.results[]` without caring whether a
       // file failed, --verbose was passed, or this was a dry run.
       console.log(
@@ -109,11 +114,12 @@ function createTuiUI(showProgress: boolean, isVerbose: boolean): UI {
       bar?.advance(1, filePath);
       clack.log.error(`tinify: ${filePath}: ${err.message}`);
     },
-    finish({ results, failures }, options) {
+    finish({ results, failures, stopped }, options) {
       if (bar) {
         bar.stop();
         bar = null;
       }
+      if (stopped) clack.log.error(stopMessage(stopped));
 
       let saved = 0;
       for (const r of results) {

@@ -209,6 +209,21 @@ describe("JSON mode", () => {
     expect(printed()).not.toHaveProperty("log");
   });
 
+  test("JSON finish: the stop message goes to stderr, the JSON is unchanged", () => {
+    const skipped = { path: "c.png", message: "not processed: interrupted" };
+    createUI("json", { progress: true }).finish(
+      { results: [], failures: [skipped], stopped: { reason: "interrupted", notProcessed: 1 } },
+      { output: inPlace },
+    );
+    expect(consoleSpy.error.mock.calls).toEqual([
+      ["tinify: interrupted. Stopped; 1 file(s) not processed."],
+    ]);
+    expect(consoleSpy.error.mock.invocationCallOrder[0]).toBeLessThan(
+      consoleSpy.log.mock.invocationCallOrder[0]!,
+    );
+    expect(printed()).toEqual({ results: [], failures: [skipped] });
+  });
+
   test("error writes to stderr", () => {
     createUI("json", { progress: true }).error("something broke");
     expect(consoleSpy.error.mock.calls).toEqual([["something broke"]]);
@@ -261,6 +276,27 @@ describe("TUI mode", () => {
     // (1000 - 400) + (3000 - 1000) = 2600 B
     expect(clackMock.log.success).toHaveBeenCalledWith("2 images compressed, saved 3 KB total");
     expect(clackMock.log.warn).not.toHaveBeenCalled();
+  });
+
+  test("TUI finish: the stop message comes after the bar stops", () => {
+    const ui = createUI("tui", { progress: true });
+    ui.start(3);
+    ui.finish(
+      {
+        results: [makeResult()],
+        failures: [failureOf("b.png"), failureOf("c.png")],
+        stopped: { reason: "interrupted", notProcessed: 2 },
+      },
+      { output: inPlace },
+    );
+
+    expect(clackMock.log.error).toHaveBeenCalledTimes(1);
+    expect(clackMock.log.error).toHaveBeenCalledWith(
+      "tinify: interrupted. Stopped; 2 file(s) not processed.",
+    );
+    const [stopped] = clackMock.log.error.mock.invocationCallOrder;
+    expect(bar.stop.mock.invocationCallOrder[0]).toBeLessThan(stopped!);
+    expect(stopped).toBeLessThan(clackMock.log.info.mock.invocationCallOrder[0]!);
   });
 
   test("finish reports how many files failed", () => {
