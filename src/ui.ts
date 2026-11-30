@@ -152,6 +152,9 @@ function withoutBarStopHandling(start: () => void): void {
 
 function createTuiUI(showProgress: boolean, isVerbose: boolean): UI {
   let bar: ReturnType<typeof clack.progress> | null = null;
+  // Error lines printed while the bar draws would land inside it, and its next frame
+  // would draw over them: they wait until it stops.
+  const held: string[] = [];
 
   return {
     start(fileCount) {
@@ -165,14 +168,20 @@ function createTuiUI(showProgress: boolean, isVerbose: boolean): UI {
       bar?.advance(1, result.relativePath);
     },
     onFileError(filePath, err) {
-      bar?.advance(1, filePath);
-      clack.log.error(`tinify: ${filePath}: ${err.message}`);
+      const line = `tinify: ${filePath}: ${err.message}`;
+      if (bar) {
+        bar.advance(1, filePath);
+        held.push(line);
+      } else {
+        clack.log.error(line);
+      }
     },
     async finish({ results, failures, stopped }, options) {
       if (bar) {
         bar.stop();
         bar = null;
       }
+      for (const line of held.splice(0)) clack.log.error(line);
       if (stopped) clack.log.error(stopMessage(stopped));
 
       let saved = 0;
@@ -205,5 +214,6 @@ export function createUI(
   options: { progress: boolean; verbose?: boolean },
 ): UI {
   if (mode === "json") return createJsonUI(!!options.verbose);
-  return createTuiUI(options.progress, !!options.verbose);
+  // --verbose lines print as they happen, which the bar would draw over.
+  return createTuiUI(options.progress && !options.verbose, !!options.verbose);
 }

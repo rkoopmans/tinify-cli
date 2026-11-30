@@ -8,7 +8,16 @@ import { join } from "node:path";
 
 import { cleanDir, tempDir } from "../helpers";
 import { ACCEPTED_KEY, CERT_PATH, type FakeApi, startFakeApi } from "./fake-api";
-import { type Build, builtCli, type CliResult, runCli, type RunOptions, startCli } from "./harness";
+import {
+  type Build,
+  builtCli,
+  type CliResult,
+  runCli,
+  type RunOptions,
+  startCli,
+  startInTerminal,
+  type TerminalCli,
+} from "./harness";
 
 // Each test starts the CLI at least once; Windows is slow to start processes.
 setDefaultTimeout(60_000);
@@ -31,6 +40,8 @@ export interface Sandbox {
     env?: Record<string, string | undefined>,
     run?: Pick<RunOptions, "stdoutTo" | "fileSizeLimitKiB">,
   ): Bun.Subprocess<"ignore", "pipe", "pipe">;
+  /** Like start, but in a pseudo-terminal, where the CLI shows its terminal UI. Not on Windows. */
+  terminal(args: readonly string[], env?: Record<string, string | undefined>): TerminalCli;
 }
 
 export interface E2E {
@@ -83,6 +94,7 @@ export function useE2E(build: Build): () => E2E {
       path: (...parts) => join(work, ...parts),
       tinify: (args, env = {}, run = {}) => runCli(cli, args, { ...run, ...options(env) }),
       start: (args, env = {}, run = {}) => startCli(cli, args, { ...run, ...options(env) }),
+      terminal: (args, env = {}) => startInTerminal(cli, args, options(env)),
     };
   }
 

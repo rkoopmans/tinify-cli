@@ -233,6 +233,79 @@ export async function runCli(
   return { code: outcome, stdout: await stdout, stderr: await stderr };
 }
 
+/** The CLI running in a pseudo-terminal, as a person runs it: it shows the terminal UI. */
+export interface TerminalCli {
+  proc: Bun.Subprocess;
+  /** Everything printed so far, escape sequences included. */
+  output(): string;
+  /** Resolves once output() contains `text`; rejects after `ms` (default 10 s). */
+  waitFor(text: string, ms?: number): Promise<void>;
+  /** Types into the terminal; Ctrl-C is "\x03". */
+  type(keys: string): void;
+  /** Waits for the process to end, then closes the terminal. */
+  ended(): Promise<void>;
+}
+
+/**
+ * Starts the CLI in a 100×30 pseudo-terminal, with TERM=xterm-256color and never CI:
+ * clack draws differently under CI. Once the process ends, the terminal is closed, even
+ * if ended() is never called: an open one keeps the test process from exiting. Past
+ * `timeoutMs`, ended() kills the process and throws. Linux and macOS only.
+ */
+export function startInTerminal(
+  command: string,
+  args: readonly string[],
+  { cwd, home, env = {}, timeoutMs = 30_000 }: RunOptions,
+): TerminalCli {
+  if (IS_WINDOWS) throw new Error("startInTerminal needs a pseudo-terminal: Linux and macOS only");
+  const decoder = new TextDecoder();
+  let out = "";
+  let ptyClosed!: () => void;
+  const ptyEnded = new Promise<void>((resolve) => {
+    ptyClosed = resolve;
+  });
+  const proc = Bun.spawn([command, ...args], {
+    cwd,
+    env: childEnv(home, { TERM: "xterm-256color", ...env, CI: undefined }),
+    terminal: {
+      cols: 100,
+      rows: 30,
+      data(_terminal, bytes) {
+        out += decoder.decode(bytes, { stream: true });
+      },
+      // The read side ends once the process and its children let go of the terminal:
+      // everything they printed has arrived.
+      exit: () => ptyClosed(),
+    },
+  });
+  const closed = proc.exited.then(async () => {
+    await Promise.race([ptyEnded, Bun.sleep(1000)]);
+    proc.terminal?.close();
+  });
+  return {
+    proc,
+    output: () => out,
+    waitFor: (text, ms = 10_000) =>
+      until(() => out.includes(text), ms, JSON.stringify(text)).catch((err: Error) => {
+        throw new Error(`${err.message}; the terminal shows:\n${JSON.stringify(out)}`);
+      }),
+    type(keys) {
+      proc.terminal?.write(keys);
+    },
+    async ended() {
+      if (!(await endsWithin(proc, timeoutMs))) {
+        proc.kill();
+        await closed;
+        throw new Error(
+          `tinify timed out after ${timeoutMs} ms: ${args.join(" ")}\n` +
+            `the terminal shows:\n${JSON.stringify(out)}`,
+        );
+      }
+      await closed;
+    },
+  };
+}
+
 /** The JSON report the CLI prints when stdout isn't a terminal. */
 export interface Report {
   dryRun?: true;

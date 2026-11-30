@@ -272,7 +272,7 @@ Some errors would hit every remaining file, such as an invalid key, a monthly li
 | `--`               | Treat everything after it as a file name                 |
 | `--json`           | Force JSON output                                        |
 | `--no-progress`    | Hide the progress bar                                    |
-| `--verbose`, `-v`  | Show per-file detail                                     |
+| `--verbose`, `-v`  | Show each step as it happens, without the progress bar   |
 | `--version`, `-V`  | Print the version (or `tinify version`)                  |
 | `--help`, `-h`     | Print usage                                              |
 

@@ -434,6 +434,11 @@ describe("TUI mode", () => {
     expect(clackMock.progress).not.toHaveBeenCalled();
   });
 
+  test("--verbose → no progress bar", () => {
+    createUI("tui", { progress: true, verbose: true }).start(3);
+    expect(clackMock.progress).not.toHaveBeenCalled();
+  });
+
   test("completed and failed files both advance the bar", () => {
     const ui = createUI("tui", { progress: true });
     ui.start(2);
@@ -441,7 +446,46 @@ describe("TUI mode", () => {
     ui.onFileError("b.png", new Error("boom"));
     expect(bar.advance).toHaveBeenCalledWith(1, "sub/a.png");
     expect(bar.advance).toHaveBeenCalledWith(1, "b.png");
-    expect(clackMock.log.error).toHaveBeenCalledWith("tinify: b.png: boom");
+  });
+
+  test("a file error while the bar is shown is printed after the bar stops", async () => {
+    const ui = createUI("tui", { progress: true });
+    ui.start(2);
+    ui.onFileError("bad.png", new Error("boom"));
+    expect(clackMock.log.error).not.toHaveBeenCalled();
+    await ui.finish(
+      { results: [], failures: [{ path: "bad.png", message: "boom" }] },
+      { output: { kind: "in-place" } },
+    );
+    expect(clackMock.log.error).toHaveBeenCalledWith("tinify: bad.png: boom");
+    expect(bar.stop.mock.invocationCallOrder[0]).toBeLessThan(
+      clackMock.log.error.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  test("a held file error comes before the stop message", async () => {
+    const ui = createUI("tui", { progress: true });
+    ui.start(2);
+    ui.onFileError("bad.png", new Error("boom"));
+    await ui.finish(
+      {
+        results: [],
+        failures: [failureOf("bad.png"), { path: "b.png", message: "not processed: interrupted" }],
+        stopped: { reason: "interrupted", notProcessed: 1 },
+      },
+      { output: inPlace },
+    );
+    expect(clackMock.log.error).toHaveBeenCalledTimes(2);
+    expect(clackMock.log.error).toHaveBeenNthCalledWith(1, "tinify: bad.png: boom");
+    expect(clackMock.log.error).toHaveBeenNthCalledWith(
+      2,
+      "tinify: interrupted. Stopped; 1 file(s) not processed.",
+    );
+  });
+
+  test("--no-progress → a file error is printed at once", () => {
+    createUI("tui", { progress: false }).onFileError("bad.png", new Error("boom"));
+    expect(clackMock.log.error).toHaveBeenCalledWith("tinify: bad.png: boom");
   });
 
   test("finish stops the bar, lists results, and totals the savings", () => {
