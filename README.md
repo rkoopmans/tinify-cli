@@ -216,7 +216,7 @@ The trailing slash matters. `s3://my-bucket/assets/` treats the path as a folder
 
 With `--convert`, the key gets the new extension (`assets/photo.webp`). `--convert=best` can't upload into a folder, because the extension is only known after converting: pick a format instead.
 
-Tinify checks the keys, the bucket, the region and write permission when it stores the first result, so images are uploaded one at a time until the first one is stored. If Tinify refuses it, the run stops there with Tinify's reason: one credit spent, nothing left in your bucket. If an upload fails because of the image itself (for example, an unsupported file), `tinify` reports it and tries the next. The role needs `s3:PutObject` and `s3:PutObjectAcl`; no list or delete permission is required.
+Tinify checks the keys, the bucket, the region and write permission when it stores the first result, so images are uploaded one at a time until the first one is stored. If Tinify refuses three in a row, the run stops there with Tinify's reason: three credits spent, nothing left in your bucket. If an upload fails because of the image itself (for example, an unsupported file), `tinify` reports it and tries the next. The role needs `s3:PutObject` and `s3:PutObjectAcl`; no list or delete permission is required.
 
 Your AWS keys are sent to Tinify, which does the upload. Use keys that can only write to this bucket.
 
