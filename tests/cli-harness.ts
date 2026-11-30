@@ -78,6 +78,16 @@ export function runCli(
   };
 }
 
+/**
+ * Like runCli, but the CLI's stdout is a real pipe, as in `tinify … | jq`. runCli's isn't:
+ * Bun.spawnSync hands the CLI a file (a memfd), which never fills up. The exit code is
+ * the CLI's, not cat's. Needs bash.
+ */
+export function runCliPiped(bin: string, args: string[], options: CliOptions): CliResult {
+  const script = '"$@" | cat; exit "${PIPESTATUS[0]}"';
+  return runCli("bash", ["-c", script, "bash", bin, ...args], options);
+}
+
 /** Like runCli, but returns the running process at once, its stdout and stderr piped. */
 export function startCli(
   bin: string,

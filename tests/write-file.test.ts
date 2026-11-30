@@ -11,11 +11,18 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
 import { join } from "node:path";
 
 import { FolderNotWritableError, PartialWriteError } from "../src/errors";
-import { checkFolderWritable, writeFileAtomic, writeInPlace, writeNew } from "../src/write-file";
+import {
+  checkFolderWritable,
+  writeAllSync,
+  writeFileAtomic,
+  writeInPlace,
+  writeNew,
+} from "../src/write-file";
 import { cleanDir, tempDir } from "./helpers";
 
 const mode = (path: string) => statSync(path).mode & 0o777;
@@ -356,5 +363,45 @@ describe("writeFileAtomic syncing", () => {
       cleanDir(dir);
     }
     expect(calls).toEqual(["sync", "close", "rename"]);
+  });
+});
+
+/** What writeSync throws while a non-blocking pipe is full. */
+const eagain = () =>
+  Object.assign(new Error("EAGAIN: resource temporarily unavailable"), { code: "EAGAIN" });
+
+describe("writeAllSync", () => {
+  test("writes every byte before returning, through short writes and a full pipe (EAGAIN)", () => {
+    const written: Buffer[] = [];
+    let calls = 0;
+    const write = spyOn(fs, "writeSync").mockImplementation(((
+      fd: number,
+      data: Uint8Array,
+      offset: number,
+    ) => {
+      expect(fd).toBe(1);
+      if (++calls % 2 === 0) throw eagain(); // the reader hasn't caught up yet
+      const chunk = data.subarray(offset, offset + 3); // the pipe takes 3 bytes
+      written.push(Buffer.from(chunk));
+      return chunk.length;
+    }) as typeof fs.writeSync);
+    try {
+      writeAllSync(1, "héllo wörld\n");
+    } finally {
+      write.mockRestore();
+    }
+    expect(Buffer.concat(written).toString()).toBe("héllo wörld\n");
+  });
+
+  test("any other error stops writing, as console.log does: the output is lost either way", () => {
+    const write = spyOn(fs, "writeSync").mockImplementation(() => {
+      throw Object.assign(new Error("EPIPE: broken pipe"), { code: "EPIPE" });
+    });
+    try {
+      expect(() => writeAllSync(1, "lost\n")).not.toThrow();
+      expect(write).toHaveBeenCalledTimes(1);
+    } finally {
+      write.mockRestore();
+    }
   });
 });

@@ -4,6 +4,7 @@ import * as clack from "@clack/prompts";
 
 import { formatBytes } from "./bytes";
 import type { CompressOptions, CompressResult, CompressSummary } from "./compress";
+import { writeAllSync } from "./write-file";
 
 type SummaryOptions = Pick<CompressOptions, "dryRun" | "output" | "convert" | "resize">;
 type LineOptions = Pick<CompressOptions, "dryRun" | "output">;
@@ -78,15 +79,15 @@ function createJsonUI(isVerbose: boolean): UI {
     finish({ results, failures, stopped }, options) {
       if (stopped) console.error(stopMessage(stopped));
       // One shape always: scripts pipe to `.results[]` without caring whether a
-      // file failed, --verbose was passed, or this was a dry run.
-      console.log(
-        JSON.stringify({
-          ...(options.dryRun ? { dryRun: true } : {}),
-          results,
-          ...(isVerbose && log.length > 0 ? { log } : {}),
-          ...(failures.length > 0 ? { failures } : {}),
-        }),
-      );
+      // file failed, --verbose was passed, or this was a dry run. Written whole before
+      // finish returns: main exits right after.
+      const json = JSON.stringify({
+        ...(options.dryRun ? { dryRun: true } : {}),
+        results,
+        ...(isVerbose && log.length > 0 ? { log } : {}),
+        ...(failures.length > 0 ? { failures } : {}),
+      });
+      writeAllSync(1, `${json}\n`);
     },
     error(message) {
       console.error(message);

@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "no
 import { join } from "node:path";
 
 import pkg from "../package.json";
-import { type BuiltCli, buildCli, runCli } from "./cli-harness";
+import { type BuiltCli, buildCli, runCli, runCliPiped } from "./cli-harness";
 import { cleanDir, tempDir, touchFile } from "./helpers";
 
 let built: BuiltCli | undefined;
@@ -52,6 +52,26 @@ describe("the Bun binary runs", () => {
     expect(code).toBe(0);
     expect(JSON.parse(stdout).results[0]).toMatchObject({ path: image, input: { size: 10 } });
   });
+});
+
+describe("piped JSON output", () => {
+  test.each(["bunBinary", "nodeBin"] as const)(
+    "%s: JSON longer than a pipe's 64 KB buffer arrives whole",
+    (bin) => {
+      const images = join(work, "images");
+      const count = 1000;
+      for (let i = 0; i < count; i++) touchFile(images, `img${i}.png`, 10);
+
+      const { code, stdout } = runCliPiped(built![bin], [images, "--dry-run"], {
+        cwd: work,
+        home,
+      });
+
+      expect(code).toBe(0);
+      expect(JSON.parse(stdout).results).toHaveLength(count);
+      expect(Buffer.byteLength(stdout)).toBeGreaterThan(64 * 1024);
+    },
+  );
 });
 
 describe("the npm package on Node", () => {

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { constants } from "node:fs";
+import { constants, writeSync } from "node:fs";
 import { access, chmod, mkdir, open, realpath, rename, rm, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
@@ -112,6 +112,30 @@ export async function writeFileAtomic(
   } catch (err) {
     await rm(tmp, { force: true });
     throw err;
+  }
+}
+
+/** Waited on, never woken: a way to sleep without leaving the thread. */
+const PAUSE = new Int32Array(new SharedArrayBuffer(4));
+
+/**
+ * Writes all of `text` to `fd` before returning, so nothing is left to lose when the
+ * process exits or kills itself right after. console.log can't promise that: piped, Bun
+ * drops what didn't fit in the pipe. stdout may be a non-blocking pipe, which refuses a
+ * write while full (EAGAIN): this waits a moment for the reader and tries again. Any
+ * other error (a closed terminal, a reader that went away) stops writing, as console.log
+ * does: the output is lost either way.
+ */
+export function writeAllSync(fd: number, text: string): void {
+  const data = Buffer.from(text);
+  let written = 0;
+  while (written < data.length) {
+    try {
+      written += writeSync(fd, data, written);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EAGAIN") return;
+      Atomics.wait(PAUSE, 0, 0, 1);
+    }
   }
 }
 

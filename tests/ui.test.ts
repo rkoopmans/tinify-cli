@@ -7,6 +7,7 @@ mock.module("@clack/prompts", () => clackMock);
 import type { CompressResult, FileFailure } from "../src/compress";
 import { parseOutputTarget } from "../src/output";
 import { createUI, formatResultLine, isTTY, summaryMessage } from "../src/ui";
+import * as writeFile from "../src/write-file";
 
 const inPlace = parseOutputTarget(undefined);
 const toS3 = parseOutputTarget("s3://bucket/");
@@ -143,20 +144,34 @@ describe("isTTY", () => {
 
 describe("JSON mode", () => {
   let consoleSpy: ReturnType<typeof silenceConsole>;
+  let stdout: ReturnType<typeof spyOn<typeof writeFile, "writeAllSync">>;
   const failure: FileFailure = { path: "bad.png", message: "boom" };
 
   beforeEach(() => {
     consoleSpy = silenceConsole();
+    stdout = spyOn(writeFile, "writeAllSync").mockImplementation(() => {});
   });
-  afterEach(() => consoleSpy.restore());
+  afterEach(() => {
+    consoleSpy.restore();
+    stdout.mockRestore();
+  });
 
-  const printed = () => JSON.parse(consoleSpy.log.mock.calls[0]![0] as string);
+  /** The JSON finish wrote, as one line, to stdout (fd 1) and nowhere else. */
+  const printed = () => {
+    expect(stdout).toHaveBeenCalledTimes(1);
+    const [fd, text] = stdout.mock.calls[0]!;
+    expect(fd).toBe(1);
+    expect(text).toEndWith("}\n");
+    expect(consoleSpy.log).not.toHaveBeenCalled();
+    return JSON.parse(text);
+  };
 
   test("prints nothing until finish", () => {
     const ui = createUI("json", { progress: true });
     ui.start(5);
     ui.onFileComplete(makeResult());
     ui.onFileError("foo.png", new Error("bad"));
+    expect(stdout).not.toHaveBeenCalled();
     expect(consoleSpy.log).not.toHaveBeenCalled();
   });
 
@@ -194,7 +209,7 @@ describe("JSON mode", () => {
     ui.finish({ results: [], failures: [] }, { output: inPlace });
     expect(printed().log).toEqual(["uploading foo", "done"]);
 
-    consoleSpy.log.mockClear();
+    stdout.mockClear();
     createUI("json", { progress: true, verbose: true }).finish(
       { results: [], failures: [] },
       { output: inPlace },
@@ -219,7 +234,7 @@ describe("JSON mode", () => {
       ["tinify: interrupted. Stopped; 1 file(s) not processed."],
     ]);
     expect(consoleSpy.error.mock.invocationCallOrder[0]).toBeLessThan(
-      consoleSpy.log.mock.invocationCallOrder[0]!,
+      stdout.mock.invocationCallOrder[0]!,
     );
     expect(printed()).toEqual({ results: [], failures: [skipped] });
   });
