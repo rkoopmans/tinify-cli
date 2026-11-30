@@ -46,8 +46,8 @@ jobs:
       # (make build, make npm), install the package and run both against a fake Tinify API.
       - run: bun test
 
-      # The integration tests call the real Tinify API and spend about 8 compressions, so
-      # they run once per push to main. They need a TINIFY_KEY repository secret.
+      # The integration tests call the real Tinify API and spend 14 to 20 compressions,
+      # so they run once per push to main. They need a TINIFY_KEY repository secret.
       - name: Integration tests (the real API)
         if: github.event_name == 'push' && matrix.os == 'ubuntu-latest'
         env:

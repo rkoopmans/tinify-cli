@@ -8,8 +8,8 @@ import { FolderNotWritableError, OutputExistsError, PartialWriteError } from "./
 
 /*
  * Images are written in place (writeInPlace) or created new (writeNew), never
- * replaced, and every write is fsynced. Only files that must never be seen half
- * written, such as the config, go through writeFileAtomic's temp file and rename.
+ * replaced, and every write is fsynced. Only the config file goes through
+ * writeFileAtomic's temp file and rename.
  */
 
 /**
@@ -77,11 +77,13 @@ export async function checkFolderWritable(dir: string): Promise<void> {
 }
 
 /**
- * Writes `data` to a temp file next to `path`, then renames it into place, so an
- * interrupted write never leaves a truncated file where the original was.
+ * For the config file only; images go through writeInPlace and writeNew. Writes
+ * `data` to a temp file next to `path`, then renames it into place, so an interrupted
+ * write never leaves a truncated file where the original was.
  *
  * Like a plain writeFile, overwriting keeps the existing file's permissions, writes
- * through a symlink, and fails on a file this process may not write. `mode`, if given, sets the permissions instead.
+ * through a symlink, and fails on a file this process may not write. `mode`, if
+ * given, sets the permissions instead.
  *
  * Unlike a plain write, the folder must let this process add the temp file, and the
  * file's owner, group, ACLs and extended attributes are not carried over.

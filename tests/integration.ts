@@ -1,8 +1,10 @@
 /**
  * Integration tests: the npm package (on Node), and the Bun binary where it matters,
  * against the real Tinify API. Not part of `bun test`; run them with
- * `bun run test:integration`. They need TINIFY_KEY (Bun reads .env) and spend about 8
- * compressions per run: a resize or a conversion is billed as one more compression.
+ * `bun run test:integration`. They need TINIFY_KEY (Bun reads .env) and spend 14 to 20
+ * compressions per run: 8 in the others, since a resize or a conversion is billed as one
+ * more compression, and 2 to 4 in each of the 3 stop tests, which upload two images at
+ * once and stop as soon as the first result is written.
  */
 import { afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
 import { chmodSync, chownSync, existsSync, readFileSync, statSync, writeFileSync } from "node:fs";

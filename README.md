@@ -129,7 +129,7 @@ tinify logo.png header.jpg icon.webp
 tinify ./images
 ```
 
-Subfolders are included. Files that aren't a supported image are skipped. A file named twice, or included by overlapping arguments such as `./images ./images/icons`, is only compressed once.
+Subfolders are included. Files that aren't a supported image are skipped. A file named twice, or included by overlapping arguments such as `./images ./images/icons`, is only compressed once. An `--output` folder inside it is skipped, so `tinify ./images --output=./images/min` run twice doesn't compress its own results again.
 
 ### Without overwriting the originals
 
@@ -139,7 +139,7 @@ Use `--output` to write results to a different folder. The originals are left un
 tinify ./images --output=./compressed
 ```
 
-Folder structure is preserved, so `images/icons/logo.png` becomes `compressed/icons/logo.png`. Files already in `./compressed` are not overwritten: see [Existing files and name collisions](#existing-files-and-name-collisions).
+Folder structure is preserved, so `images/icons/logo.png` becomes `compressed/icons/logo.png`. An image Tinify can't make any smaller is copied there unchanged, so the folder still gets every image. Files already in `./compressed` are not overwritten: see [Existing files and name collisions](#existing-files-and-name-collisions).
 
 ## Converting formats
 
@@ -250,6 +250,8 @@ Force it in a terminal with `--json`.
 
 The shape is always an object with a `results` array. `failures` is present only if something failed, `log` only with `--verbose`, and `dryRun` only with `--dry-run` — so `.results[]` is safe to pipe unconditionally.
 
+A result has `unchanged: true` when Tinify couldn't make the image any smaller, so it was left as it is (with `--output`, copied there as it is). Its `output.size` then equals its `input.size`.
+
 `tinify` exits `1` if any file failed, or if the JSON couldn't be written (to a full disk, say), `0` otherwise. A broken image doesn't stop the rest of the run: it's reported, and the other files still compress. Results are listed in the order the files were given.
 
 Some errors would hit every remaining file, such as an invalid key, a monthly limit that has run out, or a full disk. Those stop the run. An `--output` folder that is a file, or that you can't write to, is refused before anything is uploaded. An in-place result is written into the image itself, so it needs no access to the folder. A folder that a new result goes into (with `--convert`, or a subfolder of `--output`) but that you can't add files to fails only the images going there, before they are uploaded; the rest of the run carries on. Files that were never sent are listed in `failures` with a message starting `not processed:`, so a script can tell exactly which files to retry.
@@ -305,8 +307,9 @@ dependencies aren't in that file: npm installs them, from `dependencies` in
 
 The e2e tests (`tests/e2e/`) run `make build` and `make npm`, install the npm package from
 its tarball into `dist/e2e npm/`, and run both the package (on Node) and the Bun binary as
-a user would: every command, error and dry run, and real compressing, converting and
-resizing, with folder trees that differ per OS. CI runs them on Linux, macOS and Windows.
+a user would: every command, error and dry run, real compressing, converting and
+resizing, with folder trees that differ per OS, and, on Linux and macOS, stopping with a
+signal. CI runs them on Linux, macOS and Windows.
 They need `make`, Node 20.12 or later, npm and access to the npm registry (for the
 package's dependencies), and they leave their builds in `dist/`.
 
@@ -316,12 +319,14 @@ test-only certificate (`tests/e2e/fixtures/`), which the CLI trusts because the 
 it in `NODE_EXTRA_CA_CERTS`. `TINIFY_API_ENDPOINT` must be an `https://` URL; it's meant
 for tests, not for users.
 
-The integration tests (`tests/integration.ts`) run the npm package against the real Tinify
-API: compressing, converting, resizing, a wrong key, an unusable `--output` and an S3 store
-that Tinify refuses. Put a key in `.env` as `TINIFY_KEY=...` (Bun reads it; git ignores
-it). A run spends about 8 compressions (a resize or a conversion is billed as one more), so
-`bun test` leaves them out. CI runs them on every push to `main`, with the key from the
-`TINIFY_KEY` repository secret.
+The integration tests (`tests/integration.ts`) run the npm package, and the Bun binary
+where it matters, against the real Tinify API: compressing, converting, resizing, a wrong
+key, an unusable `--output`, an S3 store that Tinify refuses, and Ctrl-C or `kill` during
+a run. Put a key in `.env` as `TINIFY_KEY=...` (Bun reads it; git ignores it). A run
+spends 14 to 20 compressions (a resize or a conversion is billed as one more, and each of
+the 3 stop tests uploads 2 to 4 images before tinify stops), so `bun test` leaves them
+out. CI runs them on every push to `main`, with the key from the `TINIFY_KEY` repository
+secret.
 
 ### Releasing
 
