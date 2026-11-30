@@ -95,6 +95,8 @@ tinify photo.png
 
 **This overwrites `photo.png` in place.** Keep a copy if you need the original: a hard link isn't a copy, and every hard link to the file gets the compressed image too. The result is written into the same file, so it keeps its permissions, owner, group, ACLs and extended attributes. Ctrl-C, closing the terminal or a plain `kill` stops tinify right away, but an image being written is finished first, so tinify never leaves a half-written image: only `kill -9`, a power cut at that very moment, or a write that fails partway can, and a failed write says which image may be damaged.
 
+Closing the terminal stops tinify the same way, even under `nohup`; to keep a long run going after you close the terminal, run it in `tmux`, `screen` or with `setsid`.
+
 ### Several images
 
 ```bash
