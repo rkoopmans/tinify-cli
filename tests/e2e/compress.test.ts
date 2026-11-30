@@ -7,6 +7,7 @@ import {
   chmodSync,
   existsSync,
   lstatSync,
+  readdirSync,
   readFileSync,
   statSync,
   symlinkSync,
@@ -15,7 +16,14 @@ import {
 import { isAbsolute, join, sep } from "node:path";
 
 import { BUILDS, parseReport } from "./harness";
-import { formatOfPath, type ImageFormat, MEDIA_TYPE, readMarker, writeImage } from "./images";
+import {
+  EXTENSION,
+  formatOfPath,
+  type ImageFormat,
+  MEDIA_TYPE,
+  readMarker,
+  writeImage,
+} from "./images";
 import { checkedRun, knownBug, setupOnce } from "./known-bug";
 import { IS_ROOT, IS_WINDOWS, OS } from "./os";
 import { useE2E } from "./setup";
@@ -318,8 +326,7 @@ describe.each(BUILDS)("%s", (build) => {
       const before = readFileSync(a);
       const out = s.path("out");
       expect((await s.tinify([a, `--convert=${format}`, `--output=${out}`])).code).toBe(0);
-      // Converted files are named after the format (a.jpeg), as Tinify names media types.
-      expectResult(join(out, `a.${format}`), "a.png", MEDIA_TYPE[format]);
+      expectResult(join(out, `a.${EXTENSION[format]}`), "a.png", MEDIA_TYPE[format]);
       expect(readFileSync(a)).toEqual(before);
     });
 
@@ -334,6 +341,38 @@ describe.each(BUILDS)("%s", (build) => {
         expectResult(p, "p.webp", "image/webp");
       },
     );
+
+    test.each(["a.jpg", "a.JPEG"])(
+      "--convert=jpeg on %s compresses it in place, name unchanged",
+      async (name) => {
+        const s = e().sandbox();
+        const p = writeImage(s.path(name));
+        const { code, stdout } = await s.tinify([p, "--convert=jpeg"]);
+        expect(code).toBe(0);
+        expect(parseReport(stdout).results[0]?.outputPath).toBe(p);
+        expectResult(p, name, "image/jpeg");
+        expect(readdirSync(s.work).filter((n) => n !== "home")).toEqual([name]);
+      },
+    );
+
+    test("--convert=best answering JPEG on a PNG writes a.jpg", async () => {
+      const s = e().sandbox();
+      const a = writeImage(s.path("a.png"));
+      e().api.shape("a.png", { best: "jpeg" });
+      const out = s.path("out");
+      const { code, stdout } = await s.tinify([a, "--convert=best", `--output=${out}`]);
+      expect(code).toBe(0);
+      expect(parseReport(stdout).results[0]?.outputPath).toBe(join(out, "a.jpg"));
+    });
+
+    test("an S3 key for --convert=jpeg ends in .jpg", async () => {
+      const s = e().sandbox();
+      const { stdout } = await s.tinify(
+        [writeImage(s.path("a.png")), "--output=s3://bucket/x/", "--convert=jpeg", "--dry-run"],
+        { AWS_ACCESS_KEY_ID: "AKIDEXAMPLE", AWS_SECRET_ACCESS_KEY: "secret" },
+      );
+      expect(parseReport(stdout).results[0]?.outputPath).toBe("s3://bucket/x/a.jpg");
+    });
 
     test("best on a PNG takes the extension from the API", async () => {
       const s = e().sandbox();

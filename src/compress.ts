@@ -7,7 +7,7 @@ import tinify from "tinify";
 import { formatBytes } from "./bytes";
 import { CliError, OutputCollisionError, OutputExistsError } from "./errors";
 import { realPath, type ResolvedFile } from "./files";
-import { type ConvertFormat, convertMime, mimeForFile } from "./formats";
+import { type ConvertFormat, convertMime, extensionFor, mimeForFile } from "./formats";
 import {
   isS3Folder,
   OutputClaims,
@@ -88,17 +88,21 @@ class InterruptedError extends Error {
 }
 
 /**
- * The extension a converted file gets, when known before converting. Tinify
- * names converted files by media subtype (image/webp → .webp), which is the
- * format name; with `best` the API picks the format.
+ * The extension a converted file gets, when known before converting; with
+ * `best` the API picks the format.
  */
-function knownExtension(convert: ConvertFormat | undefined): string | undefined {
-  return convert === "best" ? undefined : convert;
+function knownExtension(
+  file: ResolvedFile,
+  convert: ConvertFormat | undefined,
+): string | undefined {
+  return convert && convert !== "best"
+    ? extensionFor(file.filePath, convertMime(convert))
+    : undefined;
 }
 
 function plannedOutputPath(file: ResolvedFile, options: CompressOptions): string | null {
   const target = options.output;
-  const ext = knownExtension(options.convert);
+  const ext = knownExtension(file, options.convert);
   if (target.kind === "s3") return s3Url(resolveS3Path(file, target, ext));
   return options.convert === "best" ? null : resolveOutputPath(file, target, ext);
 }
@@ -265,7 +269,7 @@ async function compressFile(
 
   if (target.kind === "s3") {
     if (!s3) throw new Error("S3 output without credentials");
-    const path = resolveS3Path(file, target, knownExtension(options.convert));
+    const path = resolveS3Path(file, target, knownExtension(file, options.convert));
     ui.verbose(`Storing ${relativePath} to ${s3Url(path)}`);
     const meta = source.store({
       service: "s3",
@@ -292,7 +296,8 @@ async function compressFile(
   if (outputPath === null) {
     // --convert=best: the path is only known once the API has picked the format,
     // so these checks can't happen before the upload like the others.
-    const ext = await result.extension();
+    const mediaType = await result.mediaType();
+    const ext = mediaType ? extensionFor(filePath, mediaType) : undefined;
     if (!ext) throw new Error("Tinify did not report the converted format");
     outputPath = resolveOutputPath(file, target, ext);
     claims.claim(outputPath, file);

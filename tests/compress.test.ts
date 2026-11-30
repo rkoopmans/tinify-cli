@@ -108,9 +108,30 @@ describe("local output", () => {
     expect(readFileSync(file.filePath).length).toBe(5000);
   });
 
+  test("--convert=jpeg on photo.jpg compresses it in place", async () => {
+    const photo = imageFile(dir, "photo.jpg", 5000);
+    t.result.mediaType.mockImplementation(async () => "image/jpeg");
+    const { results } = await compressFiles([photo], opts({ convert: "jpeg" }));
+    expect(results[0]!.outputPath).toBe(photo.filePath);
+    expect(readdirSync(dir)).toEqual(["photo.jpg"]);
+  });
+
+  test("--convert=jpeg on photo.png writes photo.jpg", async () => {
+    const photo = imageFile(dir, "photo.png", 5000);
+    const { results } = await compressFiles([photo], opts({ convert: "jpeg" }));
+    expect(results[0]!.outputPath).toBe(join(dir, "photo.jpg"));
+  });
+
+  test("--convert=best answering image/jpeg names the file .jpg", async () => {
+    const photo = imageFile(dir, "photo.png", 5000);
+    t.result.mediaType.mockImplementation(async () => "image/jpeg");
+    const { results } = await compressFiles([photo], opts({ convert: "best" }));
+    expect(results[0]!.outputPath).toBe(join(dir, "photo.jpg"));
+  });
+
   test("--convert=best: asks for any format and names the file by the API's choice", async () => {
     const file = imageFile(dir, "photo.png");
-    t.result.extension.mockImplementation(async () => "avif");
+    t.result.mediaType.mockImplementation(async () => "image/avif");
 
     const { results } = await compressFiles([file], opts({ convert: "best" }));
 
@@ -154,7 +175,7 @@ describe("output collisions", () => {
   test("--convert=best collisions are caught once the format is known, before writing", async () => {
     const avif = imageFile(dir, "pic.avif");
     const jxl = imageFile(dir, "pic.jxl");
-    t.result.extension.mockImplementation(async () => "webp");
+    t.result.mediaType.mockImplementation(async () => "image/webp");
 
     const { results, failures } = await compressFiles([avif, jxl], opts({ convert: "best" }));
 
@@ -302,7 +323,7 @@ describe("only the input itself is ever replaced", () => {
   test("--convert=best onto an existing file: refused once the format is known, nothing written", async () => {
     const photo = imageFile(dir, "photo.png");
     writeFileSync(join(dir, "photo.avif"), "keep me");
-    t.result.extension.mockImplementation(async () => "avif");
+    t.result.mediaType.mockImplementation(async () => "image/avif");
 
     const { failures } = await compressFiles([photo], opts({ convert: "best" }));
 

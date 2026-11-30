@@ -55,6 +55,21 @@ export function convertMime(format: ConvertFormat) {
   return format === "best" ? Format.ANY : FORMATS[format].mime;
 }
 
+/**
+ * The extension (no dot) a file converted to `mediaType` gets. An input that
+ * already has one of the format's extensions keeps its own, case and all, so a
+ * .jpeg converted to JPEG is compressed in place. Otherwise the format's first
+ * listed extension. Undefined for a media type that isn't a known format.
+ */
+export function extensionFor(inputPath: string, mediaType: string): string | undefined {
+  const format = Object.values(FORMATS).find((f) => f.mime === mediaType);
+  if (!format) return undefined;
+  const own = extname(inputPath);
+  const extensions: readonly string[] = format.extensions;
+  if (extensions.includes(own.toLowerCase())) return own.slice(1);
+  return format.extensions[0].slice(1);
+}
+
 /** Rendered into --help, so the format list can never drift from the code. */
 export const CONVERT_HELP = [
   "  best   Smallest format (auto-detected)",
