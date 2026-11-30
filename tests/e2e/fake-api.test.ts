@@ -142,4 +142,62 @@ describe("the fake Tinify API", () => {
     await upload(testImage("png", "b"));
     expect((await api.waitFor((r) => r.inputId === "b")).path).toBe("/shrink");
   });
+
+  test("shape larger: the result is 1000 bytes larger, and /shrink says so", async () => {
+    const input = testImage("png", "a.png");
+    api.shape("a.png", { larger: true });
+    const res = await upload(input);
+    expect(((await res.json()) as { output: { size: number } }).output.size).toBe(
+      input.length + 1000,
+    );
+    const result = await request(res.headers.get("Location")!, { method: "GET" });
+    expect((await bytes(result)).length).toBe(input.length + 1000);
+  });
+
+  test("shape noContentLength and noDimensions: the result has neither header", async () => {
+    api.shape("a.png", { noContentLength: true, noDimensions: true });
+    const res = await upload(testImage("png", "a.png"));
+    const result = await request(res.headers.get("Location")!, { method: "GET" });
+    expect(result.headers.get("content-length")).toBeNull();
+    expect(result.headers.get("image-width")).toBeNull();
+    expect(result.headers.get("image-height")).toBeNull();
+    expect(readMarker(await bytes(result))?.gen).toBe(1);
+  });
+
+  test("shape best: convert */* gives that format", async () => {
+    api.shape("a.png", { best: "jpeg" });
+    const res = await upload(testImage("png", "a.png"));
+    const result = await request(res.headers.get("Location")!, {
+      json: { convert: { type: "*/*" } },
+    });
+    expect(result.headers.get("content-type")).toBe("image/jpeg");
+  });
+
+  test("a store answers 200 without a body, with dimensions, and is recorded", async () => {
+    const res = await upload(testImage("png", "a.png"));
+    const store = {
+      service: "s3",
+      aws_access_key_id: "K",
+      aws_secret_access_key: "S",
+      region: "r",
+      path: "b/x/a.png",
+    };
+    const stored = await request(res.headers.get("Location")!, { json: { store } });
+    expect(stored.status).toBe(200);
+    expect((await bytes(stored)).length).toBe(0);
+    expect(stored.headers.get("image-width")).toBe("800");
+    expect(api.stores().map((r) => (r.json as { store: { path: string } }).store.path)).toEqual([
+      "b/x/a.png",
+    ]);
+  });
+
+  test('fail("store", ...) answers 400 naming AWS S3, and leaves downloads alone', async () => {
+    api.fail("store", "a.png", { status: 400 }, "every");
+    const res = await upload(testImage("png", "a.png"));
+    const location = res.headers.get("Location")!;
+    const stored = await request(location, { json: { store: { path: "b/a.png" } } });
+    expect(stored.status).toBe(400);
+    expect(((await stored.json()) as { message: string }).message).toContain("AWS S3");
+    expect((await request(location, { method: "GET" })).status).toBe(200);
+  });
 });

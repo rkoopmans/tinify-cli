@@ -16,6 +16,7 @@ import { join } from "node:path";
 import {
   formatOf,
   headerSize,
+  type ImageFormat,
   makeImage,
   type Marker,
   MEDIA_TYPE,
@@ -43,7 +44,7 @@ export interface FakeRequest {
   inputId: string | undefined;
 }
 
-export type Failure = { status: 401 | 413 | 415 | 429 | 500 | 503 } | { drop: true };
+export type Failure = { status: 400 | 401 | 413 | 415 | 429 | 500 | 503 } | { drop: true };
 
 export interface Hold {
   /** Resolves once the image's upload has arrived. */
@@ -52,19 +53,31 @@ export interface Hold {
   release(): void;
 }
 
+export interface ResultShape {
+  /** The result is 1000 bytes larger than the upload; /shrink's output.size says so too. */
+  larger?: boolean;
+  /** The result is sent without Content-Length (chunked). */
+  noContentLength?: boolean;
+  /** The result and a store answer have no Image-Width / Image-Height. */
+  noDimensions?: boolean;
+  /** The format `convert: { type: "*\/*" }` gives. Default "webp". */
+  best?: ImageFormat;
+}
+
+type Stage = "upload" | "result" | "store";
+
 export interface FakeApi {
   /** https://127.0.0.1:<port> */
   readonly url: string;
   readonly requests: readonly FakeRequest[];
   /** Uploads of an image: POST /shrink with a body. */
   uploads(): FakeRequest[];
-  /** Fails an image's upload or result, on the first attempt only or on every attempt. */
-  fail(
-    stage: "upload" | "result",
-    inputId: string,
-    failure: Failure,
-    attempts: "first" | "every",
-  ): void;
+  /** Requests to /output/<id> whose JSON has `store`. */
+  stores(): FakeRequest[];
+  /** Fails an image's upload, result or store, on the first attempt only or on every attempt. */
+  fail(stage: Stage, inputId: string, failure: Failure, attempts: "first" | "every"): void;
+  /** Changes what an image's result looks like. Cleared by reset(). */
+  shape(inputId: string, shape: ResultShape): void;
   /** Holds the answer to an image's upload until released. */
   hold(inputId: string): Hold;
   /** The first request, made or still to come, that matches. */
@@ -75,6 +88,7 @@ export interface FakeApi {
 }
 
 const ERRORS: Record<number, [string, string]> = {
+  400: ["BadRequest", "AWS S3 refused the request: Access Denied"],
   401: ["Unauthorized", "Credentials are invalid"],
   413: ["TooLarge", "File is too large"],
   415: ["UnsupportedMediaType", "File type is not supported"],
@@ -126,19 +140,24 @@ interface Commands {
   resize?: { method: string; width?: number; height?: number };
 }
 
-/** The result's media type: the conversion asked for (`*\/*`: WebP), or the input's. */
-function resultType(commands: Commands, input: Output): string {
+/** The result's media type: the conversion asked for (`*\/*`: the shape's `best`, WebP by default), or the input's. */
+function resultType(commands: Commands, input: Output, best: ImageFormat = "webp"): string {
   const asked = commands.convert?.type;
   const type = Array.isArray(asked) ? asked[0] : asked;
   if (type === undefined) return input.type;
-  return type === "*/*" ? MEDIA_TYPE.webp : type;
+  return type === "*/*" ? MEDIA_TYPE[best] : type;
+}
+
+function hasStore(json: unknown): boolean {
+  return typeof json === "object" && json !== null && "store" in json;
 }
 
 export async function startFakeApi(): Promise<FakeApi> {
   const requests: FakeRequest[] = [];
   const outputs = new Map<string, Output>();
+  const shapes = new Map<string, ResultShape>();
   const failures: Array<{
-    stage: "upload" | "result";
+    stage: Stage;
     inputId: string;
     failure: Failure;
     attempts: "first" | "every";
@@ -163,10 +182,7 @@ export async function startFakeApi(): Promise<FakeApi> {
   }
 
   /** The failure to apply now, if any; a "first" failure is used up. */
-  function takeFailure(
-    stage: "upload" | "result",
-    inputId: string | undefined,
-  ): Failure | undefined {
+  function takeFailure(stage: Stage, inputId: string | undefined): Failure | undefined {
     const i = failures.findIndex((f) => f.stage === stage && f.inputId === inputId);
     const found = failures[i];
     if (!found) return undefined;
@@ -203,10 +219,12 @@ export async function startFakeApi(): Promise<FakeApi> {
     const input = { marker, size: body.length, type: MEDIA_TYPE[format] };
     outputs.set(id, input);
     const location = `${url}/output/${id}`;
-    const size = Math.max(
-      Math.floor(input.size / 2),
-      headerSize(format, { ...marker, gen: marker.gen + 1 }),
-    );
+    const size = shapes.get(marker.id)?.larger
+      ? input.size + 1000
+      : Math.max(
+          Math.floor(input.size / 2),
+          headerSize(format, { ...marker, gen: marker.gen + 1 }),
+        );
     const text = JSON.stringify({
       input: { size: input.size, type: input.type },
       output: {
@@ -232,11 +250,33 @@ export async function startFakeApi(): Promise<FakeApi> {
   function result(req: IncomingMessage, res: ServerResponse, r: FakeRequest, input: Output) {
     r.inputId = input.marker.id;
     record(r);
+    const shape = shapes.get(r.inputId) ?? {};
+    const dimensions = (commands: Commands) =>
+      shape.noDimensions
+        ? {}
+        : {
+            "Image-Width": String(commands.resize?.width ?? WIDTH),
+            "Image-Height": String(commands.resize?.height ?? HEIGHT),
+          };
+
+    if (r.method === "POST" && hasStore(r.json)) {
+      const failure = takeFailure("store", r.inputId);
+      if (failure) return sendFailure(req, res, failure);
+      const path = (r.json as { store: { path?: string } }).store.path ?? "";
+      res.writeHead(200, {
+        "Content-Length": 0,
+        Location: `https://s3.amazonaws.com/${path}`,
+        ...dimensions({}),
+      });
+      res.end();
+      return;
+    }
+
     const failure = takeFailure("result", r.inputId);
     if (failure) return sendFailure(req, res, failure);
 
     const commands = (r.json ?? {}) as Commands;
-    const type = resultType(commands, input);
+    const type = resultType(commands, input, shape.best);
     const format = formatOf(type);
     const marker: Marker = {
       id: input.marker.id,
@@ -244,15 +284,17 @@ export async function startFakeApi(): Promise<FakeApi> {
       type,
       ...(commands.resize && { resize: commands.resize }),
     };
-    const size = Math.max(Math.floor(input.size / 2), headerSize(format, marker));
+    const size = shape.larger
+      ? input.size + 1000
+      : Math.max(Math.floor(input.size / 2), headerSize(format, marker));
     const bytes = makeImage(format, marker, size);
     res.writeHead(200, {
       "Content-Type": type,
-      "Content-Length": bytes.length,
-      "Image-Width": String(commands.resize?.width ?? WIDTH),
-      "Image-Height": String(commands.resize?.height ?? HEIGHT),
+      ...(!shape.noContentLength && { "Content-Length": bytes.length }),
+      ...dimensions(commands),
     });
-    res.end(bytes);
+    if (shape.noContentLength) res.write(bytes);
+    res.end(shape.noContentLength ? undefined : bytes);
   }
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -302,6 +344,10 @@ export async function startFakeApi(): Promise<FakeApi> {
     requests,
     uploads: () =>
       requests.filter((r) => r.method === "POST" && r.path === "/shrink" && r.bodySize > 0),
+    stores: () => requests.filter((r) => r.path.startsWith("/output/") && hasStore(r.json)),
+    shape(inputId, shape) {
+      shapes.set(inputId, shape);
+    },
     fail(stage, inputId, failure, attempts) {
       failures.push({ stage, inputId, failure, attempts });
     },
@@ -335,6 +381,7 @@ export async function startFakeApi(): Promise<FakeApi> {
     reset() {
       requests.length = 0;
       failures.length = 0;
+      shapes.clear();
       for (const hold of holds.values()) hold.release();
       holds.clear();
       waiters = [];
