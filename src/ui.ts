@@ -75,14 +75,15 @@ function createJsonUI(isVerbose: boolean): UI {
     finish({ results, failures }, options) {
       // One shape always: scripts pipe to `.results[]` without caring whether a
       // file failed, --verbose was passed, or this was a dry run.
-      console.log(
-        JSON.stringify({
-          ...(options.dryRun ? { dryRun: true } : {}),
-          results,
-          ...(isVerbose && log.length > 0 ? { log } : {}),
-          ...(failures.length > 0 ? { failures } : {}),
-        }),
-      );
+      const report = JSON.stringify({
+        ...(options.dryRun ? { dryRun: true } : {}),
+        results,
+        ...(isVerbose && log.length > 0 ? { log } : {}),
+        ...(failures.length > 0 ? { failures } : {}),
+      });
+      // Not console.log: in Bun (1.3.10), once process.stdout has been read (isTTY does),
+      // console.log to a pipe loses everything past 64 KiB when the process exits.
+      process.stdout.write(`${report}\n`);
     },
     error(message) {
       console.error(message);

@@ -145,20 +145,31 @@ describe("isTTY", () => {
 
 describe("JSON mode", () => {
   let consoleSpy: ReturnType<typeof silenceConsole>;
+  let write: ReturnType<typeof spyOn<typeof process.stdout, "write">>;
   const failure: FileFailure = { path: "bad.png", message: "boom" };
 
   beforeEach(() => {
     consoleSpy = silenceConsole();
+    write = spyOn(process.stdout, "write").mockImplementation(() => true);
   });
-  afterEach(() => consoleSpy.restore());
+  afterEach(() => {
+    consoleSpy.restore();
+    write.mockRestore();
+  });
 
-  const printed = () => JSON.parse(consoleSpy.log.mock.calls[0]![0] as string);
+  // The report is one line on stdout, written with process.stdout.write.
+  const printed = () => {
+    const text = write.mock.calls[0]![0] as string;
+    expect(text.endsWith("\n")).toBe(true);
+    return JSON.parse(text);
+  };
 
   test("prints nothing until finish", () => {
     const ui = createUI("json", { progress: true });
     ui.start(5);
     ui.onFileComplete(makeResult());
     ui.onFileError("foo.png", new Error("bad"));
+    expect(write).not.toHaveBeenCalled();
     expect(consoleSpy.log).not.toHaveBeenCalled();
   });
 
@@ -196,7 +207,7 @@ describe("JSON mode", () => {
     ui.finish({ results: [], failures: [] }, { output: inPlace });
     expect(printed().log).toEqual(["uploading foo", "done"]);
 
-    consoleSpy.log.mockClear();
+    write.mockClear();
     createUI("json", { progress: true, verbose: true }).finish(
       { results: [], failures: [] },
       { output: inPlace },
