@@ -57,7 +57,10 @@ export function checkedRun(
 ): Report {
   const report = parseReport(run.stdout);
   if (!codes.includes(run.code)) {
-    throw new Error(`exit code ${run.code}, expected one of ${codes.join(", ")}:\n${run.stderr}`);
+    const failures = (report.failures ?? []).map((f) => `${f.path}: ${f.message}`).join("\n");
+    throw new Error(
+      `exit code ${run.code}, expected one of ${codes.join(", ")}:\n${failures}\n${run.stderr}`,
+    );
   }
   for (const failure of report.failures ?? []) {
     if (!known?.test(failure.message)) {

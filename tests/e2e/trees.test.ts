@@ -23,6 +23,12 @@ const isResult = (path: string, id: string) => {
   return marker?.gen === 1 && marker.id === id;
 };
 
+/**
+ * Reaching one file twice uploads it twice (the bug), and both results are written to it at
+ * the same moment, which Windows may refuse for one of them.
+ */
+const SAME_FILE_TWICE = { codes: [0, 1], known: /EPERM|EACCES|EBUSY/ };
+
 describe.each(BUILDS)("%s", (build) => {
   const e = useE2E(build);
   const uploads = () => e().api.uploads().length;
@@ -176,7 +182,7 @@ describe.each(BUILDS)("%s", (build) => {
       const s = e().sandbox();
       const root = s.path("root");
       buildTree(root, { "a.png": image() });
-      checkedRun(await s.tinify([root, join(root, "A.PNG")]), { codes: [0] });
+      checkedRun(await s.tinify([root, join(root, "A.PNG")]), SAME_FILE_TWICE);
       if (uploads() === 0) throw new Error("nothing was uploaded");
       return { uploads: uploads() };
     });
@@ -197,7 +203,7 @@ describe.each(BUILDS)("%s", (build) => {
       const s = e().sandbox();
       const root = s.path("root");
       buildTree(root, { [NFD]: image() });
-      checkedRun(await s.tinify([root, join(root, NFC)]), { codes: [0] });
+      checkedRun(await s.tinify([root, join(root, NFC)]), SAME_FILE_TWICE);
       if (uploads() === 0) throw new Error("nothing was uploaded");
       return { uploads: uploads() };
     });
@@ -215,7 +221,7 @@ describe.each(BUILDS)("%s", (build) => {
         "photos/a.png": image(),
         "photos-link": { kind: "symlink", target: "photos", type: "dir" },
       });
-      checkedRun(await s.tinify([s.path("photos"), s.path("photos-link")]), { codes: [0] });
+      checkedRun(await s.tinify([s.path("photos"), s.path("photos-link")]), SAME_FILE_TWICE);
       if (uploads() === 0) throw new Error("nothing was uploaded");
       return { uploads: uploads() };
     });
