@@ -1,0 +1,173 @@
+/**
+ * Read-only files and folders (chmod on Linux and macOS, ACLs on Windows) and names and
+ * paths near the file system's limits.
+ */
+import { describe, expect, test } from "bun:test";
+import { mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { BUILDS } from "./harness";
+import { readMarker, writeImage } from "./images";
+import { knownBug, setupOnce } from "./known-bug";
+import { hasDenyEntry, IS_ROOT, IS_WINDOWS, isWriteBlocked, OS, protect } from "./os";
+import { useE2E } from "./setup";
+
+const isResult = (path: string) => readMarker(readFileSync(path))?.gen === 1;
+
+/** Protects `path`, checks it took effect, and returns the undo. */
+function protectChecked(path: string, how: "mode" | "acl"): () => void {
+  const undo = protect(path, how);
+  if (!isWriteBlocked(path)) {
+    undo();
+    throw new Error(`protecting ${path} (${how}) didn't stop writes`);
+  }
+  return undo;
+}
+
+describe.each(BUILDS)("%s", (build) => {
+  const e = useE2E(build);
+  const uploads = () => e().api.uploads().length;
+
+  test.skipIf(IS_ROOT || IS_WINDOWS)(
+    "a read-only --output folder is refused before any upload",
+    async () => {
+      const s = e().sandbox();
+      const a = writeImage(s.path("a.png"));
+      const out = s.path("out");
+      mkdirSync(out);
+      const undo = protectChecked(out, "mode");
+      try {
+        const { code, stderr } = await s.tinify([a, `--output=${out}`]);
+        expect(code).toBe(1);
+        expect(stderr).toContain("is not writable");
+        expect(uploads()).toBe(0);
+      } finally {
+        undo();
+      }
+    },
+  );
+
+  test("a deep but valid path (over 260 characters on Windows)", async () => {
+    const s = e().sandbox();
+    const folders = ["1", "2", "3", "4", "5", "6"].map((n) => n.repeat(45));
+    const a = writeImage(s.path(...folders, "a.png"));
+    expect(s.path(...folders, "a.png").length).toBeGreaterThan(260);
+
+    expect((await s.tinify([a])).code).toBe(0);
+    expect(isResult(a)).toBe(true);
+
+    const out = s.path("out");
+    expect((await s.tinify([s.path(folders[0]!), `--output=${out}`])).code).toBe(0);
+    expect(readMarker(readFileSync(join(out, ...folders.slice(1), "a.png")))?.gen).toBe(2);
+  });
+
+  test.skipIf(IS_WINDOWS)(
+    "a 255-byte name converted to a longer extension is refused before the upload",
+    async () => {
+      const s = e().sandbox();
+      const a = writeImage(s.path(`${"a".repeat(251)}.png`));
+      const before = readFileSync(a);
+      const { code } = await s.tinify([a, "--convert=webp"]);
+      expect(code).toBe(1);
+      expect(uploads()).toBe(0);
+      expect(readFileSync(a)).toEqual(before);
+    },
+  );
+
+  describe.skipIf(OS !== "win32")("an ACL-protected image", () => {
+    const setup = setupOnce(async () => {
+      const s = e().sandbox();
+      const a = writeImage(s.path("a.png"));
+      const before = readFileSync(a);
+      const undo = protectChecked(a, "acl");
+      try {
+        await s.tinify([a]);
+        return {
+          uploads: uploads(),
+          unchanged: readFileSync(a).equals(before),
+          deny: hasDenyEntry(a),
+        };
+      } finally {
+        try {
+          undo();
+        } catch {}
+      }
+    });
+    knownBug(
+      "access(W_OK) ignores ACLs",
+      ["win32"],
+      "is refused before its upload and keeps its ACL",
+      () => {
+        const v = setup.get();
+        if (!v) return;
+        expect(v.uploads).toBe(0);
+        expect(v.unchanged).toBe(true);
+        expect(v.deny).toBe(true);
+      },
+    );
+  });
+
+  describe.skipIf(OS !== "win32")("a denied --output folder", () => {
+    const setup = setupOnce(async () => {
+      const s = e().sandbox();
+      const a = writeImage(s.path("a.png"));
+      const out = s.path("out");
+      mkdirSync(out);
+      const undo = protectChecked(out, "acl");
+      try {
+        const { code } = await s.tinify([a, `--output=${out}`]);
+        return { code, uploads: uploads() };
+      } finally {
+        undo();
+      }
+    });
+    knownBug("access(W_OK) ignores ACLs", ["win32"], "is refused before any upload", () => {
+      const v = setup.get();
+      if (!v) return;
+      expect(v.uploads).toBe(0);
+      expect(v.code).toBe(1);
+    });
+  });
+
+  describe.skipIf(IS_ROOT)("images in a read-only folder", () => {
+    const setup = setupOnce(async () => {
+      const s = e().sandbox();
+      const a = writeImage(s.path("dir", "a.png"));
+      const b = writeImage(s.path("dir", "b.png"));
+      const undo = protectChecked(s.path("dir"), IS_WINDOWS ? "acl" : "mode");
+      try {
+        const { code } = await s.tinify([s.path("dir")]);
+        return { code, done: isResult(a) && isResult(b) };
+      } finally {
+        undo();
+      }
+    });
+    knownBug("to-fix #10", ["linux", "darwin", "win32"], "are compressed in place", () => {
+      const v = setup.get();
+      if (!v) return;
+      expect(v.code).toBe(0);
+      expect(v.done).toBe(true);
+    });
+  });
+
+  describe.skipIf(IS_WINDOWS)("a name whose temp name is too long", () => {
+    const setup = setupOnce(async () => {
+      const s = e().sandbox();
+      // 250 bytes; the temp name next to it is 42 bytes longer, past the 255-byte limit.
+      const a = writeImage(s.path(`${"a".repeat(246)}.png`));
+      const { code } = await s.tinify([a]);
+      return { code, done: isResult(a) };
+    });
+    knownBug(
+      "the temp name is 42 bytes longer",
+      ["linux", "darwin"],
+      "is compressed in place",
+      () => {
+        const v = setup.get();
+        if (!v) return;
+        expect(v.code).toBe(0);
+        expect(v.done).toBe(true);
+      },
+    );
+  });
+});
