@@ -11,14 +11,17 @@ import pkg from "../package.json";
 import { type BuiltCli, buildCli, runCli } from "./cli-harness";
 import { cleanDir, tempDir, touchFile } from "./helpers";
 
-let built: BuiltCli;
+let built: BuiltCli | undefined;
 let work: string;
 let home: string;
 
 beforeAll(() => {
   built = buildCli();
 }, 120_000);
-afterAll(() => cleanDir(built.dir));
+// If the build failed, there is nothing to clean up, and the build's error is the one to see.
+afterAll(() => {
+  if (built) cleanDir(built.dir);
+});
 
 beforeEach(() => {
   work = tempDir();
@@ -30,11 +33,11 @@ afterEach(() => cleanDir(work));
 const AWS = { AWS_ACCESS_KEY_ID: "AKIDEXAMPLE", AWS_SECRET_ACCESS_KEY: "secret" };
 
 /** The compiled Bun binary. */
-const bun = (...args: string[]) => runCli(built.bunBinary, args, { cwd: work, home });
+const bun = (...args: string[]) => runCli(built!.bunBinary, args, { cwd: work, home });
 
 /** The `tinify` command installed from the npm package, on Node. */
 const tinify = (args: string[], env: Record<string, string> = {}) =>
-  runCli(built.nodeBin, args, { cwd: work, home, env });
+  runCli(built!.nodeBin, args, { cwd: work, home, env });
 
 describe("the Bun binary runs", () => {
   test("--version and `tinify version` print the version", () => {
