@@ -24,11 +24,12 @@ on:
 
 permissions: {}
 
-# One run at a time, so two runs can't both create the same release. A newer run that is
-# waiting replaces an older one that hasn't started: it builds the newer HEAD and still
-# creates any release that is due.
+# Push runs go one at a time, so two can't both create the same release. A newer push run
+# that is waiting replaces an older one that hasn't started: it builds the newer HEAD and
+# still creates any release that is due. A manual run waits in a group of its own, per tag,
+# so it can't replace a waiting push run, which might be the one due to create a release.
 concurrency:
-  group: release
+  group: ${{ github.event_name == 'workflow_dispatch' && format('release-{0}', inputs.tag) || 'release' }}
   cancel-in-progress: false
 
 jobs:
