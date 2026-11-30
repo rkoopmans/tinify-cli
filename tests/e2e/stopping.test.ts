@@ -1,7 +1,7 @@
 /**
- * Stopping tinify with a signal: SIGINT (Ctrl-C) and SIGTERM (`kill`) during a run, and
- * while the report waits on a reader that stopped reading. Dry runs, so no key and no
- * upload. Linux and macOS only: Windows has no signals to send another process.
+ * Stopping tinify with a signal: SIGINT (Ctrl-C) and SIGTERM (`kill`) during a run, while
+ * uploads are in flight, and while the report waits on a reader that stopped reading.
+ * Linux and macOS only: Windows has no signals to send another process.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -9,13 +9,30 @@ import { join } from "node:path";
 
 import { cleanDir, tempDir } from "../helpers";
 import { BUILDS, endsWithin, parseReport, until } from "./harness";
-import { writeImage } from "./images";
+import { readMarker, writeImage } from "./images";
 import { IS_WINDOWS } from "./os";
-import { useE2E } from "./setup";
+import { type E2E, useE2E } from "./setup";
 
 /** Enough images that a dry run takes most of a second, so a stop lands mid-run. */
 const COUNT = 20_000;
 let many: string;
+
+/**
+ * Starts a real run of a.png to d.png with the uploads of b.png and c.png held, and
+ * returns once a.png's result is written and c.png's upload has arrived.
+ */
+async function heldRun(e: () => E2E) {
+  const s = e().sandbox();
+  const { api } = e();
+  const files = ["a.png", "b.png", "c.png", "d.png"].map((n) => writeImage(s.path(n)));
+  const before = files.map((f) => readFileSync(f));
+  const holds = [api.hold("b.png"), api.hold("c.png")];
+  const proc = s.start(files, {}, { stdoutTo: "> >(cat)" });
+  // a's slot goes to c once a's result is written; b and c are then in flight.
+  await holds[1]!.arrived;
+  await until(() => readMarker(readFileSync(files[0]!))?.gen === 1, 10_000, "a.png's result");
+  return { proc, files, before, holds, api };
+}
 
 describe.skipIf(IS_WINDOWS)("stopping", () => {
   beforeAll(() => {
@@ -92,5 +109,43 @@ describe.skipIf(IS_WINDOWS)("stopping", () => {
         }
       }
     }, 40_000);
+
+    describe("with real uploads", () => {
+      test("SIGINT with uploads held: done results stay, held ones are 'interrupted during its upload'", async () => {
+        const { proc, files, before, holds, api } = await heldRun(e);
+        try {
+          proc.kill("SIGINT");
+          expect(await endsWithin(proc, 10_000)).toBe(true);
+          expect(proc.signalCode).toBe("SIGINT");
+          const report = parseReport(await new Response(proc.stdout).text());
+          expect(report.results.map((r) => r.relativePath)).toEqual(["a.png"]);
+          expect(report.failures).toEqual([
+            { path: "b.png", message: "not processed: interrupted during its upload" },
+            { path: "c.png", message: "not processed: interrupted during its upload" },
+            { path: "d.png", message: "not processed: interrupted" },
+          ]);
+          for (const i of [1, 2, 3]) expect(readFileSync(files[i]!)).toEqual(before[i]!);
+          expect(api.uploads().some((r) => r.inputId === "d.png")).toBe(false);
+        } finally {
+          for (const h of holds) h.release();
+          if (proc.exitCode === null && proc.signalCode === null) proc.kill("SIGKILL");
+        }
+      });
+
+      test("two SIGINTs: still ends killed by SIGINT, with the whole report", async () => {
+        const { proc, holds } = await heldRun(e);
+        try {
+          proc.kill("SIGINT");
+          proc.kill("SIGINT");
+          expect(await endsWithin(proc, 10_000)).toBe(true);
+          expect(proc.signalCode).toBe("SIGINT");
+          const { results, failures = [] } = parseReport(await new Response(proc.stdout).text());
+          expect(results.length + failures.length).toBe(4);
+        } finally {
+          for (const h of holds) h.release();
+          if (proc.exitCode === null && proc.signalCode === null) proc.kill("SIGKILL");
+        }
+      });
+    });
   });
 });

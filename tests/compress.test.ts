@@ -1078,6 +1078,13 @@ function holdUploads(...held: string[]): () => Promise<void> {
   };
 }
 
+/** Resolves once the upload of the image named `name` has started. */
+async function uploadStarted(name: string): Promise<void> {
+  const started = () =>
+    t.default.fromFile.mock.calls.some(([path]) => basename(path ?? "") === name);
+  while (!started()) await Bun.sleep(1);
+}
+
 describe("stopping", () => {
   const realOpen = fsp.open;
   let controller: AbortController;
@@ -1094,6 +1101,10 @@ describe("stopping", () => {
   test("an abort stops at once: images still uploading are never written later, the rest are not processed", async () => {
     const files = ["a.png", "b.png", "c.png"].map((n) => imageFile(dir, n));
     const releaseUploads = holdUploads("b.png", "c.png");
+    open.mockImplementationOnce(async (...args) => {
+      await uploadStarted("b.png"); // a.webp is written once b.png is uploading
+      return realOpen(...args);
+    });
     ui.onFileComplete = mock(() => controller.abort()); // a.png is done
 
     const summary = await compressFiles(
@@ -1106,7 +1117,7 @@ describe("stopping", () => {
     expect(existsSync(join(dir, "c.webp"))).toBe(false);
     expect(open.mock.calls.map(([path]) => path)).toEqual([join(dir, "a.webp")]);
     expect(summary.failures).toEqual([
-      { path: "b.png", message: "not processed: interrupted" },
+      { path: "b.png", message: "not processed: interrupted during its upload" },
       { path: "c.png", message: "not processed: interrupted" },
     ]);
     expect(summary.stopped).toEqual({ reason: "interrupted", notProcessed: 2 });
@@ -1120,7 +1131,8 @@ describe("stopping", () => {
     const data = new Uint8Array(1000).fill(7);
     t.result.toBuffer.mockImplementation(async () => data);
     open.mockImplementationOnce(async (...args) => {
-      controller.abort(); // while a.webp is being written
+      await uploadStarted("b.png");
+      controller.abort(); // while a.webp is being written and b.png is uploading
       return realOpen(...args);
     });
 
@@ -1133,7 +1145,9 @@ describe("stopping", () => {
 
     expect(written).toEqual(Buffer.from(data));
     expect(summary.results.map((r) => r.relativePath)).toEqual(["a.png"]);
-    expect(summary.failures).toEqual([{ path: "b.png", message: "not processed: interrupted" }]);
+    expect(summary.failures).toEqual([
+      { path: "b.png", message: "not processed: interrupted during its upload" },
+    ]);
     expect(summary.stopped).toEqual({ reason: "interrupted", notProcessed: 1 });
     // Once the write starts, nothing but the write is left to wait for.
     const writeStarted = open.mock.invocationCallOrder[0]!;
@@ -1146,6 +1160,7 @@ describe("stopping", () => {
     const files = ["a.png", "b.png"].map((n) => imageFile(dir, n));
     const releaseUploads = holdUploads("b.png");
     open.mockImplementationOnce(async () => {
+      await uploadStarted("b.png");
       controller.abort(); // as a.webp's write starts, which then finds the disk full
       throw Object.assign(new Error("ENOSPC: no space left"), { code: "ENOSPC" });
     });
@@ -1158,7 +1173,7 @@ describe("stopping", () => {
 
     expect(summary.failures).toEqual([
       { path: "a.png", message: "ENOSPC: no space left" },
-      { path: "b.png", message: "not processed: interrupted" },
+      { path: "b.png", message: "not processed: interrupted during its upload" },
     ]);
     expect(summary.stopped).toEqual({ reason: "interrupted", notProcessed: 1 });
   });
@@ -1215,6 +1230,37 @@ describe("stopping", () => {
     },
   );
 
+  test("an image whose upload had started is 'interrupted during its upload'; one still in its checks is 'interrupted'", async () => {
+    const a = imageFile(dir, "a.png");
+    const b = imageFile(dir, "b.png");
+    t.result.toBuffer.mockImplementation(() => new Promise(() => {})); // a's download never ends
+    let releaseB!: () => void;
+    const bHeld = new Promise<void>((resolve) => {
+      releaseB = resolve;
+    });
+    const realRealpath = fsp.realpath as (...args: unknown[]) => Promise<string>;
+    const spy = spyOn(fsp, "realpath").mockImplementation((async (
+      p: unknown,
+      ...rest: unknown[]
+    ) => {
+      if (p === b.filePath) await bHeld; // b waits in checkDestination
+      return realRealpath(p, ...rest);
+    }) as never);
+    try {
+      const run = compressFiles([a, b], opts({ signal: controller.signal }));
+      await uploadStarted("a.png");
+      controller.abort();
+      const summary = await run;
+      expect(summary.failures).toEqual([
+        { path: "a.png", message: "not processed: interrupted during its upload" },
+        { path: "b.png", message: "not processed: interrupted" },
+      ]);
+    } finally {
+      releaseB();
+      spy.mockRestore();
+    }
+  });
+
   test("an abort while every slot is uploading returns at once; uploads settling later change nothing", async () => {
     const files = ["a.png", "b.png", "c.png"].map((n) => imageFile(dir, n));
     const uploads: Array<PromiseWithResolvers<Uint8Array<ArrayBuffer>>> = [];
@@ -1230,9 +1276,11 @@ describe("stopping", () => {
     await Bun.sleep(0);
 
     expect(t.default.fromFile).toHaveBeenCalledTimes(2);
-    expect(summary.failures).toEqual(
-      ["a.png", "b.png", "c.png"].map((path) => ({ path, message: "not processed: interrupted" })),
-    );
+    expect(summary.failures).toEqual([
+      { path: "a.png", message: "not processed: interrupted during its upload" },
+      { path: "b.png", message: "not processed: interrupted during its upload" },
+      { path: "c.png", message: "not processed: interrupted" },
+    ]);
     expect(summary.stopped).toEqual({ reason: "interrupted", notProcessed: 3 });
     expect(open).not.toHaveBeenCalled();
     expect(ui.onFileError).not.toHaveBeenCalled();
@@ -1260,7 +1308,7 @@ describe("stopping", () => {
       await Bun.sleep(0);
 
       expect(summary.failures).toEqual([
-        { path: "photo.png", message: "not processed: interrupted" },
+        { path: "photo.png", message: "not processed: interrupted during its upload" },
       ]);
       expect(ui.verbose).not.toHaveBeenCalledWith(expect.stringContaining("Completed"));
       expect(ui.onFileComplete).not.toHaveBeenCalled();

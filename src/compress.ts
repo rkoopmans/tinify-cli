@@ -75,6 +75,8 @@ interface Job {
   file: ResolvedFile;
   /** Null when converting locally with --convert=best: the API picks the extension. */
   outputPath: string | null;
+  /** Set as its upload starts: from then on, it may have used a credit. */
+  uploading: boolean;
   /** Set once its result is being written: an interrupted run waits for it. */
   writing: boolean;
 }
@@ -256,6 +258,7 @@ async function compressFile(
 
   const t0 = performance.now();
   ui.verbose(`Uploading ${relativePath} (${formatBytes(input.size)})`);
+  job.uploading = true;
   let source = tinify.fromFile(filePath);
 
   if (options.convert) {
@@ -400,7 +403,7 @@ export async function compressFiles(
     const outputPath = plannedOutputPath(file, options);
     try {
       if (outputPath !== null) claims.claim(outputPath, file);
-      jobs.push({ index, file, outputPath, writing: false });
+      jobs.push({ index, file, outputPath, uploading: false, writing: false });
     } catch (err) {
       fail(index, file, toError(err));
     }
@@ -476,14 +479,17 @@ export async function compressFiles(
     signal?.removeEventListener("abort", onAbort);
   }
 
-  // Started but unsettled: interrupted. Never started: stopped before them.
+  // Started but unsettled: interrupted, during its upload if that had begun (it may
+  // have used a credit). Never started: stopped before them.
   const settled = new Set([...done, ...failed].map(([index]) => index));
   const unsettled = jobs.slice(0, next).filter((job) => !settled.has(job.index));
   const skipped = jobs.slice(next);
   const reason = stopReason ?? "interrupted";
   const notProcessed = (job: Job, why: string) =>
     failed.push([job.index, { path: job.file.relativePath, message: `not processed: ${why}` }]);
-  for (const job of unsettled) notProcessed(job, "interrupted");
+  for (const job of unsettled) {
+    notProcessed(job, job.uploading ? "interrupted during its upload" : "interrupted");
+  }
   for (const job of skipped) notProcessed(job, reason);
 
   finished = true;
