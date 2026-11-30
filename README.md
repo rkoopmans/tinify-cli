@@ -117,7 +117,7 @@ Use `--output` to write results to a different folder. The originals are left un
 tinify ./images --output=./compressed
 ```
 
-Folder structure is preserved, so `images/icons/logo.png` becomes `compressed/icons/logo.png`.
+Folder structure is preserved, so `images/icons/logo.png` becomes `compressed/icons/logo.png`. Files already in `./compressed` are not overwritten: see [Existing files and name collisions](#existing-files-and-name-collisions).
 
 ## Converting formats
 
@@ -139,11 +139,13 @@ That gives you `photo.png` (unchanged) and `photo.webp` (compressed).
 
 With `best`, Tinify compresses to every format it supports and keeps only the smallest, so the extension you get depends on the image. Flat graphics usually land on WebP; photos often land on AVIF or JPEG XL. Don't rely on the output extension being stable across files — read it from the JSON if you need it.
 
-### Name collisions
+### Existing files and name collisions
+
+`tinify` only ever replaces the image it was given. If a result would land on any other file that already exists, the image is skipped and reported as a failure, and `tinify` exits `1`. That file could be `photo.webp` next to `photo.png` when converting, or `compressed/logo.png` from an earlier run. Delete the old file to redo it.
 
 `--convert` replaces the extension, so two files whose names differ only by extension collide: `pic.avif` and `pic.jxl` both want to become `pic.webp`. The same happens with `--output` when two inputs share a name, such as `a/logo.png` and `b/logo.png`. `tinify` refuses to overwrite the first result, reports the second as a failure, and exits `1`. Rename one of them, or process them in separate runs.
 
-The collision is caught before the second file is uploaded, so it costs no credit. The exception is `--convert=best`: the name is only known once Tinify has picked the format.
+Both are caught before the image is uploaded, so they cost no credit. The exception is `--convert=best`: the name is only known once Tinify has picked the format. Uploads to S3 are not checked, so they replace whatever is at that key.
 
 ### Convert a whole folder into a new one
 

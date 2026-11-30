@@ -22,3 +22,22 @@ export class FolderNotWritableError extends Error {
     this.name = "FolderNotWritableError";
   }
 }
+
+/**
+ * A result would replace a file other than its own input: another input, or a file
+ * that was already there. tinify never does that; the input is skipped instead.
+ */
+export class OutputExistsError extends Error {
+  constructor(output: string) {
+    super(`${output} already exists; refusing to overwrite it`);
+    this.name = "OutputExistsError";
+  }
+}
+
+/** Two inputs would write the same result. The second is skipped. */
+export class OutputCollisionError extends Error {
+  constructor(output: string, owner: string) {
+    super(`output collision: ${output} is also the output of ${owner}; refusing to overwrite it`);
+    this.name = "OutputCollisionError";
+  }
+}

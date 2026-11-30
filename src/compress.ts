@@ -1,17 +1,21 @@
-import { constants } from "node:fs";
+import { constants, type Stats } from "node:fs";
 import { access, mkdir, stat } from "node:fs/promises";
 import { dirname } from "node:path";
 
 import tinify from "tinify";
 
 import { formatBytes } from "./bytes";
-import { CliError, FolderNotWritableError } from "./errors";
+import {
+  CliError,
+  FolderNotWritableError,
+  OutputCollisionError,
+  OutputExistsError,
+} from "./errors";
 import type { ResolvedFile } from "./files";
 import { type ConvertFormat, convertMime, mimeForFile } from "./formats";
 import {
   isS3Folder,
   OutputClaims,
-  OutputCollisionError,
   type OutputTarget,
   resolveOutputPath,
   resolveS3Path,
@@ -119,12 +123,24 @@ async function checkOutputDir(dir: string, dryRun: boolean): Promise<void> {
   });
 }
 
+/**
+ * Refuses a local result that would replace a file other than its own input, or that
+ * couldn't be written: the file is write-protected, or its folder won't take it.
+ */
+async function checkDestination(outputPath: string, input: Stats): Promise<void> {
+  const existing = await stat(outputPath).catch(() => undefined);
+  if (existing && (existing.dev !== input.dev || existing.ino !== input.ino)) {
+    throw new OutputExistsError(outputPath);
+  }
+  await checkWritable(outputPath);
+}
+
 /** Local write errors that every remaining result would hit too. */
 const SHARED_WRITE_ERRORS = new Set(["ENOSPC", "EDQUOT", "EROFS"]);
 
 /** Errors caused by the input file itself. They say nothing about the account or the bucket. */
 function isFileSpecific(err: Error): boolean {
-  if (err instanceof OutputCollisionError) return true;
+  if (err instanceof OutputCollisionError || err instanceof OutputExistsError) return true;
   if (err instanceof tinify.Error) {
     // 413: too large; 415: not a supported image.
     return err instanceof tinify.ClientError && (err.status === 413 || err.status === 415);
@@ -172,7 +188,8 @@ async function compressFile(
   const { filePath, relativePath } = file;
   const { ui } = options;
   const target = options.output;
-  const input = { size: (await stat(filePath)).size, type: mimeForFile(filePath) };
+  const inputStats = await stat(filePath);
+  const input = { size: inputStats.size, type: mimeForFile(filePath) };
 
   if (options.dryRun) {
     ui.verbose(`[dry-run] ${relativePath} (${formatBytes(input.size)})`);
@@ -180,10 +197,13 @@ async function compressFile(
   }
 
   // Whatever would only fail the write, after the upload was paid for, fails now: a
-  // subfolder that can't be made, or a result file that is write-protected.
+  // subfolder that can't be made, a result that would replace another file, or one
+  // that can't be written.
   if (target.kind === "dir")
     await mkdir(dirname(resolveOutputPath(file, target)), { recursive: true });
-  if (target.kind !== "s3" && job.outputPath !== null) await checkWritable(job.outputPath);
+  if (target.kind !== "s3" && job.outputPath !== null) {
+    await checkDestination(job.outputPath, inputStats);
+  }
 
   const t0 = performance.now();
   ui.verbose(`Uploading ${relativePath} (${formatBytes(input.size)})`);
@@ -226,11 +246,12 @@ async function compressFile(
   let outputPath = job.outputPath;
   if (outputPath === null) {
     // --convert=best: the path is only known once the API has picked the format,
-    // so this collision check can't happen before the upload like the others.
+    // so these checks can't happen before the upload like the others.
     const ext = await result.extension();
     if (!ext) throw new Error("Tinify did not report the converted format");
     outputPath = resolveOutputPath(file, target, ext);
     claims.claim(outputPath, file);
+    await checkDestination(outputPath, inputStats);
   }
 
   await writeFileAtomic(outputPath, await result.toBuffer(), {
@@ -281,7 +302,7 @@ export async function compressFiles(
 
   ui.start(files.length);
 
-  const claims = new OutputClaims();
+  const claims = new OutputClaims(files);
   const jobs: Job[] = [];
   files.forEach((file, index) => {
     const outputPath = plannedOutputPath(file, options);

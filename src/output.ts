@@ -1,6 +1,6 @@
 import { basename, dirname, extname, join, posix, relative, resolve, sep } from "node:path";
 
-import { CliError } from "./errors";
+import { CliError, OutputCollisionError, OutputExistsError } from "./errors";
 import type { ResolvedFile } from "./files";
 
 /**
@@ -65,25 +65,25 @@ export function s3Url(path: string): string {
   return S3_SCHEME + path;
 }
 
-export class OutputCollisionError extends Error {
-  constructor(output: string, owner: string) {
-    super(`output collision: ${output} is also the output of ${owner}; refusing to overwrite it`);
-    this.name = "OutputCollisionError";
-  }
-}
-
 /**
  * Tracks which input writes each output. Two inputs can map to one output
  * ("pic.avif" and "pic.jxl" both convert to "pic.webp"); the second claim
- * throws, so no result silently replaces another.
+ * throws, so no result silently replaces another. Each input owns its own path
+ * from the start, so no other input's result can replace it either
+ * ("logo.png" converting to an input "logo.webp").
  */
 export class OutputClaims {
   private readonly owners = new Map<string, string>();
+
+  constructor(inputs: readonly ResolvedFile[] = []) {
+    for (const { filePath } of inputs) this.owners.set(resolve(filePath), filePath);
+  }
 
   claim(output: string, file: ResolvedFile): void {
     const key = output.startsWith(S3_SCHEME) ? output : resolve(output);
     const owner = this.owners.get(key);
     if (owner !== undefined && owner !== file.filePath) {
+      if (key === resolve(owner)) throw new OutputExistsError(output);
       throw new OutputCollisionError(output, relative(process.cwd(), owner));
     }
     this.owners.set(key, file.filePath);

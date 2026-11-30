@@ -133,6 +133,79 @@ describe("output collisions", () => {
   });
 });
 
+describe("only the input itself is ever replaced", () => {
+  test("--convert next to an existing file: refused before the upload, the file kept", async () => {
+    const photo = imageFile(dir, "photo.png");
+    writeFileSync(join(dir, "photo.webp"), "keep me");
+
+    const { results, failures } = await compressFiles([photo], opts({ convert: "webp" }));
+
+    expect(t.default.fromFile).not.toHaveBeenCalled();
+    expect(results).toEqual([]);
+    expect(failures).toEqual([
+      {
+        path: "photo.png",
+        message: `${join(dir, "photo.webp")} already exists; refusing to overwrite it`,
+      },
+    ]);
+    expect(readFileSync(join(dir, "photo.webp"), "utf-8")).toBe("keep me");
+  });
+
+  test.each([
+    ["logo.png", "logo.webp"],
+    ["logo.webp", "logo.png"],
+  ])(
+    "inputs %s and %s, --convert=webp: logo.png is refused, the input logo.webp isn't replaced by it",
+    async (first, second) => {
+      const files = [imageFile(dir, first), imageFile(dir, second)];
+      const webp = join(dir, "logo.webp");
+
+      const { results, failures } = await compressFiles(files, opts({ convert: "webp" }));
+
+      expect(t.default.fromFile).toHaveBeenCalledTimes(1);
+      expect(t.default.fromFile).toHaveBeenCalledWith(webp);
+      expect(results.map((r) => r.relativePath)).toEqual(["logo.webp"]);
+      expect(failures).toEqual([
+        { path: "logo.png", message: `${webp} already exists; refusing to overwrite it` },
+      ]);
+    },
+  );
+
+  test("--output into a folder that already holds the result: refused before the upload", async () => {
+    const photo = imageFile(join(dir, "in"), "photo.png");
+    const out = join(dir, "out");
+    mkdirSync(out);
+    writeFileSync(join(out, "photo.png"), "keep me");
+
+    const { failures } = await compressFiles([photo], opts({ output: out }));
+
+    expect(t.default.fromFile).not.toHaveBeenCalled();
+    expect(failures[0]!.message).toContain("already exists; refusing to overwrite it");
+    expect(readFileSync(join(out, "photo.png"), "utf-8")).toBe("keep me");
+  });
+
+  test("--output naming the input's own folder replaces the input, as in place", async () => {
+    const photo = imageFile(dir, "photo.png", 5000);
+
+    const { failures } = await compressFiles([photo], opts({ output: dir }));
+
+    expect(failures).toEqual([]);
+    expect(readFileSync(photo.filePath).length).toBe(1000);
+  });
+
+  test("--convert=best onto an existing file: refused once the format is known, nothing written", async () => {
+    const photo = imageFile(dir, "photo.png");
+    writeFileSync(join(dir, "photo.avif"), "keep me");
+    t.result.extension.mockImplementation(async () => "avif");
+
+    const { failures } = await compressFiles([photo], opts({ convert: "best" }));
+
+    expect(failures[0]!.message).toContain("already exists; refusing to overwrite it");
+    expect(t.result.toBuffer).not.toHaveBeenCalled();
+    expect(readFileSync(join(dir, "photo.avif"), "utf-8")).toBe("keep me");
+  });
+});
+
 /** A group this user is in besides the one new files get, to give a file another group. */
 const otherGroup = process.getgroups?.().find((g) => g !== process.getegid?.());
 
@@ -231,19 +304,14 @@ describe("local destination is checked before anything is uploaded", () => {
     expect(results.map((r) => r.relativePath)).toEqual(["b.png"]);
   });
 
-  test.skipIf(process.getuid?.() === 0).each([
-    ["in place", "photo.png", {}],
-    ["converting next to it", "photo.webp", { convert: "webp" as const }],
-  ])(
-    "%s: a write-protected result file is refused before the upload, and left unchanged",
-    async (_, protectedName, overrides) => {
+  test.skipIf(process.getuid?.() === 0)(
+    "a write-protected input is refused before its upload, and left unchanged",
+    async () => {
       const photo = imageFile(dir, "photo.png", 100);
-      const target = join(dir, protectedName);
-      if (protectedName !== "photo.png") writeFileSync(target, Buffer.alloc(100));
-      chmodSync(target, 0o444);
+      chmodSync(photo.filePath, 0o444);
       const other = imageFile(join(dir, "other"), "b.png");
 
-      const { results, failures } = await compressFiles([photo, other], opts(overrides));
+      const { results, failures } = await compressFiles([photo, other], opts());
 
       expect(t.default.fromFile).toHaveBeenCalledTimes(1);
       expect(t.default.fromFile).toHaveBeenCalledWith(other.filePath);
@@ -251,7 +319,7 @@ describe("local destination is checked before anything is uploaded", () => {
         { path: "photo.png", message: expect.stringContaining("is not writable") },
       ]);
       expect(results.map((r) => r.relativePath)).toEqual(["b.png"]);
-      expect(readFileSync(target)).toEqual(Buffer.alloc(100));
+      expect(readFileSync(photo.filePath)).toEqual(Buffer.alloc(100));
     },
   );
 

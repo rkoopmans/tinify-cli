@@ -1,12 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 
-import { CliError } from "../src/errors";
+import { CliError, OutputCollisionError, OutputExistsError } from "../src/errors";
 import type { ResolvedFile } from "../src/files";
 import {
   isS3Folder,
   OutputClaims,
-  OutputCollisionError,
   parseOutputTarget,
   resolveOutputPath,
   resolveS3Path,
@@ -104,6 +103,18 @@ describe("OutputClaims", () => {
     const claims = new OutputClaims();
     claims.claim("s3://bucket/logo.png", a);
     expect(() => claims.claim("s3://bucket/logo.png", b)).toThrow(OutputCollisionError);
+  });
+
+  test("an input's own path is never another input's output", () => {
+    const png = file("/abs/logo.png", "logo.png");
+    const webp = file("/abs/logo.webp", "logo.webp");
+    const claims = new OutputClaims([png, webp]);
+    expect(() => claims.claim("/abs/logo.webp", png)).toThrow(OutputExistsError);
+    expect(() => claims.claim("/abs/logo.webp", png)).toThrow(
+      "/abs/logo.webp already exists; refusing to overwrite it",
+    );
+    claims.claim("/abs/logo.webp", webp);
+    claims.claim("/abs/logo.png", png);
   });
 
   test("distinct outputs and repeat claims by the same input are fine", () => {
