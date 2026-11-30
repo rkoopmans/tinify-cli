@@ -1,13 +1,13 @@
 /**
- * Live tests: the npm package (on Node) against the real Tinify API. Not part of
- * `bun test`; run them with `bun run test:live`. They need TINIFY_KEY (Bun reads .env)
- * and spend about 4 compressions per run.
+ * Live tests: the npm package (on Node), and the Bun binary where it matters, against
+ * the real Tinify API. Not part of `bun test`; run them with `bun run test:live`. They
+ * need TINIFY_KEY (Bun reads .env) and spend up to 16 compressions per run.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
 import { chmodSync, chownSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
-import { type BuiltCli, buildCli, runCli, writeTestPng } from "./cli-harness";
+import { type BuiltCli, buildCli, runCli, startCli, writeTestPng } from "./cli-harness";
 import { cleanDir, tempDir } from "./helpers";
 
 const KEY = process.env.TINIFY_KEY;
@@ -134,3 +134,60 @@ test("S3 with keys AWS doesn't know: Tinify refuses the first store and the run 
   expect(failures[1].message).toStartWith("not processed: first S3 upload failed");
   expect(stderr).toContain("1 file(s) not processed");
 }, 60_000);
+
+/** A PNG's last 8 bytes: the IEND chunk's type and CRC. */
+const IEND = Buffer.from([0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82]);
+
+test.each([
+  ["SIGINT", "nodeBin"],
+  ["SIGTERM", "nodeBin"],
+  ["SIGINT", "bunBinary"],
+] as const)(
+  "%s during a run (%s): stops at once; every image is untouched or completely written",
+  async (signal, bin) => {
+    const paths = ["a", "b", "c", "d", "e", "f"].map((name) => image(`${name}.png`));
+    const originals = paths.map((path) => readFileSync(path));
+    const changed = () => paths.some((path, i) => !readFileSync(path).equals(originals[i]!));
+
+    const proc = startCli(built[bin], paths, {
+      cwd: work,
+      home: work,
+      env: { TINIFY_API_KEY: KEY! },
+    });
+    try {
+      // Stop the run as soon as the first result is being written.
+      const deadline = Date.now() + 30_000;
+      while (!changed()) {
+        if (proc.exitCode !== null || Date.now() > deadline) {
+          throw new Error(`no image was written: ${await new Response(proc.stderr).text()}`);
+        }
+        await Bun.sleep(10);
+      }
+      proc.kill(signal);
+      await proc.exited;
+    } finally {
+      if (proc.exitCode === null && proc.signalCode === null) proc.kill("SIGKILL");
+    }
+
+    expect(proc.signalCode).toBe(signal); // killed by the signal, so a shell loop stops too
+    // stdout holds one complete JSON object, written before the process ended.
+    const { results, failures } = JSON.parse(await new Response(proc.stdout).text());
+    expect(
+      failures.some((f: { message: string }) => f.message === "not processed: interrupted"),
+    ).toBe(true);
+    const sizes = new Map<string, number>(
+      results.map((r: { path: string; output: { size: number } }) => [
+        basename(r.path),
+        r.output.size,
+      ]),
+    );
+    for (const [i, path] of paths.entries()) {
+      const bytes = readFileSync(path);
+      if (bytes.equals(originals[i]!)) continue; // untouched
+      // Completely written: the size the JSON reports, ending with the PNG's last chunk.
+      expect(bytes.length).toBe(sizes.get(basename(path))!);
+      expect(bytes.subarray(-8)).toEqual(IEND);
+    }
+  },
+  60_000,
+);

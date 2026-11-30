@@ -230,6 +230,10 @@ describe("JSON mode", () => {
   });
 });
 
+/** The progress bar's own signal listener, and one registered before the bar (tinify's). */
+const barOwn = () => {};
+const ours = () => {};
+
 describe("TUI mode", () => {
   const bar = { start: mock(() => {}), advance: mock(() => {}), stop: mock(() => {}) };
 
@@ -243,6 +247,48 @@ describe("TUI mode", () => {
     createUI("tui", { progress: true }).start(7);
     expect(clackMock.progress).toHaveBeenCalledWith({ max: 7 });
     expect(bar.start).toHaveBeenCalledWith("Compressing...");
+  });
+
+  /** Makes the next bar's start() run `onStart`, as clack's adds its own listeners. */
+  function barStartDoes(onStart: () => void) {
+    clackMock.progress.mockImplementationOnce(() => ({ ...bar, start: mock(onStart) }));
+  }
+  test("TUI start removes the progress bar's own Ctrl-C handling", () => {
+    process.on("SIGINT", ours);
+    process.on("SIGTERM", ours);
+    barStartDoes(() => {
+      process.on("SIGINT", barOwn);
+      process.on("SIGTERM", barOwn);
+    });
+    try {
+      createUI("tui", { progress: true }).start(3);
+      for (const signal of ["SIGINT", "SIGTERM"] as const) {
+        expect(process.listeners(signal)).not.toContain(barOwn);
+        expect(process.listeners(signal)).toContain(ours);
+      }
+    } finally {
+      for (const signal of ["SIGINT", "SIGTERM"] as const) {
+        process.removeListener(signal, barOwn);
+        process.removeListener(signal, ours);
+      }
+    }
+  });
+
+  test("after TUI start, a real SIGINT still reaches the remaining listener", async () => {
+    // Bun resets the OS handler when any SIGINT listener is removed, even with others
+    // left: without re-arming, this SIGINT would kill the test process (exit 130).
+    const remaining = mock(() => {});
+    process.on("SIGINT", remaining);
+    barStartDoes(() => process.on("SIGINT", barOwn));
+    try {
+      createUI("tui", { progress: true }).start(3);
+      process.kill(process.pid, "SIGINT");
+      await Bun.sleep(50);
+      expect(remaining).toHaveBeenCalledTimes(1);
+    } finally {
+      process.removeListener("SIGINT", barOwn);
+      process.removeListener("SIGINT", remaining);
+    }
   });
 
   test("--no-progress → no bar, and completing files is still fine", () => {

@@ -93,7 +93,7 @@ It lists each file and where its result would be written.
 tinify photo.png
 ```
 
-**This overwrites `photo.png` in place.** Keep a copy if you need the original. The result is written to a temporary file first and then moved over the original, so an interrupted run never leaves a half-written image. The new file keeps the original's permissions, owner and group. Only root can give a file to another user, so for someone else's file you get a warning saying who owns it now.
+**This overwrites `photo.png` in place.** Keep a copy if you need the original: a hard link isn't a copy, and every hard link to the file gets the compressed image too. The result is written into the same file, so it keeps its permissions, owner, group, ACLs and extended attributes. Ctrl-C, closing the terminal or a plain `kill` stops tinify right away, but an image being written is finished first, so tinify never leaves a half-written image: only `kill -9`, a power cut at that very moment, or a write that fails partway can, and a failed write says which image may be damaged.
 
 ### Several images
 

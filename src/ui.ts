@@ -97,14 +97,40 @@ function createJsonUI(isVerbose: boolean): UI {
   };
 }
 
+/**
+ * Runs `start`, then removes the SIGINT and SIGTERM listeners it added. The progress
+ * bar adds its own: they print "Canceled" and let the run carry on. tinify's stop
+ * the run instead (listenForStops in index.ts).
+ */
+function withoutNewSignalListeners(start: () => void): void {
+  const before = (["SIGINT", "SIGTERM"] as const).map((signal) => ({
+    signal,
+    listeners: process.listeners(signal),
+  }));
+  start();
+  for (const { signal, listeners } of before) {
+    const added = process.listeners(signal).filter((l) => !listeners.includes(l));
+    if (added.length === 0) continue;
+    for (const listener of added) process.removeListener(signal, listener);
+    // Bun (1.3.10) resets the OS handler when any listener is removed, even with others
+    // left, so the next signal would kill the process. Adding them back, in order,
+    // installs it again.
+    for (const listener of process.listeners(signal)) {
+      process.removeListener(signal, listener);
+      process.on(signal, listener as NodeJS.SignalsListener);
+    }
+  }
+}
+
 function createTuiUI(showProgress: boolean, isVerbose: boolean): UI {
   let bar: ReturnType<typeof clack.progress> | null = null;
 
   return {
     start(fileCount) {
       if (showProgress) {
-        bar = clack.progress({ max: fileCount });
-        bar.start("Compressing...");
+        const progress = clack.progress({ max: fileCount });
+        withoutNewSignalListeners(() => progress.start("Compressing..."));
+        bar = progress;
       }
     },
     onFileComplete(result) {

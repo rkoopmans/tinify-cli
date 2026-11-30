@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 
 import type { CompressOptions } from "../src/compress";
 import { CliError } from "../src/errors";
+import type { ResolvedFile } from "../src/files";
 import { type Deps, run } from "../src/index";
 import { mockUI, silenceConsole } from "./helpers";
 
@@ -207,5 +208,91 @@ describe("compressing", () => {
     });
     expect(await run(argv("a.png"), failing)).toBe(1);
     expect(await run(argv("a.png"), makeDeps())).toBe(0);
+  });
+});
+
+const STOP_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+const listenerCounts = () => STOP_SIGNALS.map((s) => process.listenerCount(s));
+
+/** A compressFiles that runs `during` with the options run() passed, then succeeds. */
+function compressing(during: (options: CompressOptions) => void) {
+  return mock(async (_files: ResolvedFile[], options: CompressOptions) => {
+    during(options);
+    return { results: [], failures: [] };
+  });
+}
+
+describe("stopping", () => {
+  test.each([
+    ["SIGINT", 130],
+    ["SIGTERM", 143],
+    ["SIGHUP", 129],
+  ] as const)("%s while compressing aborts the run, and run() returns %d", async (signal, code) => {
+    const deps = makeDeps({
+      compressFiles: compressing((options) => {
+        expect(options.signal!.aborted).toBe(false);
+        process.emit(signal, signal);
+        expect(options.signal!.aborted).toBe(true);
+      }),
+    });
+    expect(await run(argv("a.png"), deps)).toBe(code);
+  });
+
+  test("a second signal while finishing is ignored", async () => {
+    const deps = makeDeps({
+      compressFiles: compressing(() => {
+        process.emit("SIGINT", "SIGINT");
+        process.emit("SIGINT", "SIGINT");
+        process.emit("SIGTERM", "SIGTERM");
+      }),
+    });
+    expect(await run(argv("a.png"), deps)).toBe(130);
+  });
+
+  test("a stop wins over failed images: the exit code is the signal's", async () => {
+    const deps = makeDeps({
+      compressFiles: mock(async () => {
+        process.emit("SIGTERM", "SIGTERM");
+        return {
+          results: [],
+          failures: [{ path: "a.png", message: "not processed: interrupted" }],
+        };
+      }),
+    });
+    expect(await run(argv("a.png"), deps)).toBe(143);
+  });
+
+  test("no listeners while resolving files; none left after the run, even when it throws", async () => {
+    const before = listenerCounts();
+    const seen: Record<string, number[]> = {};
+    const record =
+      <T>(name: string, value: T) =>
+      async () => {
+        seen[name] = listenerCounts();
+        return value;
+      };
+    const deps = makeDeps({
+      resolveFiles: mock(
+        record("resolveFiles", [{ filePath: "/abs/a.png", relativePath: "a.png" }]),
+      ),
+      validateKey: mock(record("validateKey", undefined)),
+      compressFiles: mock(record("compressFiles", { results: [], failures: [] })),
+    });
+
+    expect(await run(argv("a.png"), deps)).toBe(0);
+    expect(seen).toEqual({
+      resolveFiles: before,
+      validateKey: before,
+      compressFiles: before.map((n) => n + 1),
+    });
+    expect(listenerCounts()).toEqual(before);
+
+    const throwing = makeDeps({
+      compressFiles: mock(async () => {
+        throw new Error("boom");
+      }),
+    });
+    await expect(run(argv("a.png"), throwing)).rejects.toThrow("boom");
+    expect(listenerCounts()).toEqual(before);
   });
 });

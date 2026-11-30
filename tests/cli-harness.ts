@@ -50,6 +50,12 @@ export interface CliResult {
   stderr: string;
 }
 
+interface CliOptions {
+  cwd: string;
+  home: string;
+  env?: Record<string, string>;
+}
+
 /**
  * Runs the CLI with only PATH and HOME set: no API key, no AWS keys, no config file
  * unless `home` holds one. stdout is a pipe, so the CLI prints JSON.
@@ -57,7 +63,7 @@ export interface CliResult {
 export function runCli(
   bin: string,
   args: string[],
-  { cwd, home, env = {} }: { cwd: string; home: string; env?: Record<string, string> },
+  { cwd, home, env = {} }: CliOptions,
 ): CliResult {
   const result = Bun.spawnSync([bin, ...args], {
     cwd,
@@ -70,6 +76,21 @@ export function runCli(
     stdout: result.stdout.toString(),
     stderr: result.stderr.toString(),
   };
+}
+
+/** Like runCli, but returns the running process at once, its stdout and stderr piped. */
+export function startCli(
+  bin: string,
+  args: string[],
+  { cwd, home, env = {} }: CliOptions,
+): Bun.Subprocess<"ignore", "pipe", "pipe"> {
+  return Bun.spawn([bin, ...args], {
+    cwd,
+    env: { PATH: process.env.PATH ?? "", HOME: home, ...env },
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
 }
 
 function crc32(data: Uint8Array): number {

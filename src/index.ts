@@ -1,3 +1,4 @@
+import { constants } from "node:os";
 import { parseArgs as parseArgv } from "node:util";
 
 import tinify from "tinify";
@@ -171,6 +172,35 @@ const defaultDeps: Deps = {
   isTTY,
 };
 
+/** Ctrl-C, a plain `kill`, and a closed terminal. */
+const STOP_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+
+/**
+ * Until `remove()`, SIGINT, SIGTERM and SIGHUP abort `controller` instead of ending
+ * the process. Signals after the first are ignored while the writes in progress finish.
+ */
+export function listenForStops(controller: AbortController): {
+  signal(): NodeJS.Signals | undefined;
+  remove(): void;
+} {
+  let received: NodeJS.Signals | undefined;
+  const listeners = STOP_SIGNALS.map((signal) => {
+    const listener = () => {
+      if (received) return;
+      received = signal;
+      controller.abort();
+    };
+    process.on(signal, listener);
+    return [signal, listener] as const;
+  });
+  return {
+    signal: () => received,
+    remove() {
+      for (const [signal, listener] of listeners) process.removeListener(signal, listener);
+    },
+  };
+}
+
 /** Runs the CLI and returns its exit code. User errors are thrown as CliError. */
 export async function run(argv: string[], deps: Deps = defaultDeps): Promise<number> {
   const args = parseArgs(argv);
@@ -215,19 +245,42 @@ export async function run(argv: string[], deps: Deps = defaultDeps): Promise<num
     await deps.validateKey();
   }
 
-  const { failures } = await deps.compressFiles(files, { ...options, ui });
+  // Only while compressing: before, nothing is written that a stop would have to wait for.
+  const controller = new AbortController();
+  const stops = listenForStops(controller);
+  const { failures } = await deps
+    .compressFiles(files, { ...options, ui, signal: controller.signal })
+    .finally(() => stops.remove());
+  const signal = stops.signal();
+  if (signal) return 128 + constants.signals[signal];
   return failures.length > 0 ? 1 : 0;
 }
 
+/**
+ * Ends the process once stdout and stderr are flushed. After a stop by a signal, it
+ * ends killed by that signal, so a shell loop around tinify stops too: bash only stops
+ * a loop when the child died from SIGINT. `process.exit` is the fallback when the
+ * signal is ignored (PID 1 in a container), and also ends uploads still in flight.
+ */
+function exit(code: number): void {
+  let pending = 2;
+  const flushed = () => {
+    if (--pending > 0) return;
+    const signal = STOP_SIGNALS.find((s) => code === 128 + constants.signals[s]);
+    if (signal) {
+      process.removeAllListeners(signal);
+      process.kill(process.pid, signal);
+    }
+    process.exit(code);
+  };
+  process.stdout.write("", flushed);
+  process.stderr.write("", flushed);
+}
+
 if (import.meta.main) {
-  run(process.argv).then(
-    (code) => {
-      process.exitCode = code;
-    },
-    (err: unknown) => {
-      const message = err instanceof Error ? err.message : String(err);
-      if (message) console.error(`tinify: ${message}`);
-      process.exit(err instanceof CliError ? err.exitCode : 1);
-    },
-  );
+  run(process.argv).then(exit, (err: unknown) => {
+    const message = err instanceof Error ? err.message : String(err);
+    if (message) console.error(`tinify: ${message}`);
+    exit(err instanceof CliError ? err.exitCode : 1);
+  });
 }
