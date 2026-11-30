@@ -265,8 +265,8 @@ TINIFY_API_KEY=... tinify ./images --output=./out
 
 ```bash
 bun install
-bun test              # unit tests, and integration tests that build and run the CLI
-bun run test:live     # the npm package against the real API (needs TINIFY_KEY)
+bun test              # unit tests, and e2e tests that build and run the CLI against a fake API
+bun run test:integration  # the npm package against the real API (needs TINIFY_KEY)
 bun run typecheck     # tsc --noEmit
 bun run lint          # oxlint
 bun run format        # oxfmt (format:check to verify only)
@@ -281,23 +281,25 @@ can't use Bun-only APIs (`Bun.*`, `bun:*` imports). Tests can use Bun's APIs. It
 dependencies aren't in that file: npm installs them, from `dependencies` in
 `package.json`. The binaries have them built in.
 
-The integration tests (`tests/cli.test.ts`) run `make build` and `make npm`, install the
-npm package from its tarball into a temp folder, and run it on Node: every command, error
-and dry run, with no API calls. The Bun binary only has to show that it runs. They need
-`make`, Node 20.12 or later, npm and access to the npm registry (for the package's
-dependencies), and they leave their builds in `dist/`.
+The e2e tests (`tests/e2e/`) run `make build` and `make npm`, install the npm package from
+its tarball into `dist/e2e npm/`, and run both the package (on Node) and the Bun binary as
+a user would: every command, error and dry run, and real compressing, converting and
+resizing, with folder trees that differ per OS. CI runs them on Linux, macOS and Windows.
+They need `make`, Node 20.12 or later, npm and access to the npm registry (for the
+package's dependencies), and they leave their builds in `dist/`.
 
-The e2e tests in `tests/e2e/` point the CLI at a fake Tinify API, which they start on
-`127.0.0.1`, with the `TINIFY_API_ENDPOINT` environment variable. The fake serves HTTPS with
-a test-only certificate (`tests/e2e/fixtures/`), which the CLI trusts because the tests pass
+They don't call the Tinify API. They start a fake one on `127.0.0.1` and point the CLI at
+it with the `TINIFY_API_ENDPOINT` environment variable. The fake serves HTTPS with a
+test-only certificate (`tests/e2e/fixtures/`), which the CLI trusts because the tests pass
 it in `NODE_EXTRA_CA_CERTS`. `TINIFY_API_ENDPOINT` must be an `https://` URL; it's meant
 for tests, not for users.
 
-The live tests (`tests/live.e2e.ts`) run the npm package against the real Tinify API:
-compressing, converting, a wrong key, an unusable `--output` and an S3 store that Tinify
-refuses. Put a key in `.env` as `TINIFY_KEY=...` (Bun reads it; git ignores it). A run
-spends about 4 compressions, so `bun test` leaves them out. CI runs them on every push to
-`main`, with the key from the `TINIFY_KEY` repository secret.
+The integration tests (`tests/integration.ts`) run the npm package against the real Tinify
+API: compressing, converting, resizing, a wrong key, an unusable `--output` and an S3 store
+that Tinify refuses. Put a key in `.env` as `TINIFY_KEY=...` (Bun reads it; git ignores
+it). A run spends about 8 compressions (a resize or a conversion is billed as one more), so
+`bun test` leaves them out. CI runs them on every push to `main`, with the key from the
+`TINIFY_KEY` repository secret.
 
 ### Releasing
 

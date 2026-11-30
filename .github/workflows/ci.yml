@@ -50,15 +50,15 @@ jobs:
       - run: bun test ./tests/e2e
         if: matrix.os == 'windows-latest'
 
-      # The live tests call the real Tinify API and spend about 4 compressions, so they run
-      # once per push to main. They need a TINIFY_KEY repository secret.
-      - name: Live API tests
+      # The integration tests call the real Tinify API and spend about 8 compressions, so
+      # they run once per push to main. They need a TINIFY_KEY repository secret.
+      - name: Integration tests (the real API)
         if: github.event_name == 'push' && matrix.os == 'ubuntu-latest'
         env:
           TINIFY_KEY: ${{ secrets.TINIFY_KEY }}
         run: |
           if [ -z "$TINIFY_KEY" ]; then
-            echo "::warning::No TINIFY_KEY secret, so the live API tests were skipped"
+            echo "::warning::No TINIFY_KEY secret, so the integration tests were skipped"
           else
-            bun run test:live
+            bun run test:integration
           fi
