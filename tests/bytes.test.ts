@@ -14,6 +14,9 @@ test.each([
   [1_048_576, "1.0 MB"],
   [1_572_864, "1.5 MB"],
   [10_485_760, "10.0 MB"],
+  [-1, "-1 B"],
+  [-1536, "-2 KB"],
+  [-2_097_152, "-2.0 MB"],
 ])("formatBytes(%d) → %s", (bytes, expected) => {
   expect(formatBytes(bytes)).toBe(expected);
 });
