@@ -328,9 +328,34 @@ describe("writeNew", () => {
     expect(existsSync(p)).toBe(false);
   });
 
+  test("a file another process put in place of the failed one is not removed", async () => {
+    const p = join(dir, "out.png");
+    const theirs = join(dir, "theirs.png");
+    writeFileSync(theirs, "someone else's");
+    const realOpen = fsp.open;
+    const open = spyOn(fsp, "open").mockImplementation((async (
+      ...args: Parameters<typeof realOpen>
+    ) => {
+      const handle = await realOpen(...args);
+      handle.writeFile = async () => {
+        fs.renameSync(theirs, p);
+        throw Object.assign(new Error("ENOSPC: no space left"), { code: "ENOSPC" });
+      };
+      return handle;
+    }) as unknown as typeof fsp.open);
+    try {
+      const err = await writeNew(p, Buffer.from("x")).catch((e) => e);
+      expect(err.code).toBe("ENOSPC");
+    } finally {
+      open.mockRestore();
+    }
+    expect(readFileSync(p, "utf-8")).toBe("someone else's");
+  });
+
   test("a cleanup that fails doesn't replace the write's error", async () => {
     const p = join(dir, "out.png");
-    const { open } = failingHandle("ENOSPC", "ENOSPC: no space left");
+    writeFileSync(p, "partial");
+    const { open } = failingHandle("ENOSPC", "ENOSPC: no space left", p);
     const rm = spyOn(fsp, "rm").mockImplementation(() => Promise.reject(new Error("rm failed")));
     try {
       const err = await writeNew(p, Buffer.from("x")).catch((e) => e);
