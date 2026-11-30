@@ -401,4 +401,28 @@ describe.each(BUILDS)("%s", (build) => {
       expect(log.some((line) => line.startsWith("Completed a.png"))).toBe(true);
     });
   });
+
+  describe("results without headers", () => {
+    test("a larger result without Content-Length leaves the image as it is", async () => {
+      const s = e().sandbox();
+      const a = writeImage(s.path("a.png"));
+      const before = readFileSync(a);
+      e().api.shape("a.png", { larger: true, noContentLength: true });
+      const { code, stdout } = await s.tinify([a]);
+      expect(code).toBe(0);
+      expect(readFileSync(a)).toEqual(before);
+      expect(parseReport(stdout).results[0]).toMatchObject({
+        unchanged: true,
+        output: { size: before.length },
+      });
+    });
+
+    test("missing Image-Width and Image-Height are null in the report", async () => {
+      const s = e().sandbox();
+      const a = writeImage(s.path("a.png"));
+      e().api.shape("a.png", { noDimensions: true });
+      const { stdout } = await s.tinify([a]);
+      expect(parseReport(stdout).results[0]?.output).toMatchObject({ width: null, height: null });
+    });
+  });
 });

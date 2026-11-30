@@ -278,7 +278,7 @@ async function compressFile(
     ui.verbose(`Completed ${relativePath} in ${Math.round(performance.now() - t0)}ms`);
     return {
       input,
-      output: { size: null, type: null, width: width ?? null, height: height ?? null },
+      output: { size: null, type: null, width: dimension(width), height: dimension(height) },
       path: filePath,
       outputPath: s3Url(path),
       relativePath,
@@ -298,8 +298,8 @@ async function compressFile(
   }
 
   const data = await result.toBuffer();
-  const [size, type, width, height] = await Promise.all([
-    result.size(),
+  const size = data.length;
+  const [type, width, height] = await Promise.all([
     result.mediaType(),
     result.width(),
     result.height(),
@@ -308,7 +308,7 @@ async function compressFile(
   // Once the write starts, nothing but the write is left, and an interrupted run waits
   // for it: no image is left half-written. Before that, an interruption drops the result.
   if (options.signal?.aborted) throw new InterruptedError();
-  const unchanged = !options.convert && !options.resize && (size ?? data.length) >= input.size;
+  const unchanged = !options.convert && !options.resize && size >= input.size;
   if (unchanged) {
     // Not smaller: the original stays. In place that means writing nothing; elsewhere
     // the new file is a copy of the original.
@@ -319,7 +319,12 @@ async function compressFile(
     ui.verbose(`Completed ${relativePath} in ${Math.round(performance.now() - t0)}ms`);
     return {
       input,
-      output: { size: input.size, type: input.type, width: width ?? null, height: height ?? null },
+      output: {
+        size: input.size,
+        type: input.type,
+        width: dimension(width),
+        height: dimension(height),
+      },
       path: filePath,
       outputPath,
       relativePath,
@@ -334,15 +339,20 @@ async function compressFile(
   return {
     input,
     output: {
-      size: size ?? null,
+      size,
       type: type ?? null,
-      width: width ?? null,
-      height: height ?? null,
+      width: dimension(width),
+      height: dimension(height),
     },
     path: filePath,
     outputPath,
     relativePath,
   };
+}
+
+/** tinify parses the API's headers, so a missing one arrives as NaN. */
+function dimension(value: number | undefined): number | null {
+  return Number.isFinite(value) ? (value as number) : null;
 }
 
 export async function compressFiles(

@@ -473,6 +473,42 @@ function larger() {
 }
 
 describe("a result that isn't smaller", () => {
+  test("a missing Content-Length (size NaN): the bytes decide, so a larger result isn't written", async () => {
+    const photo = imageFile(dir, "photo.png", 1000);
+    t.result.toBuffer.mockImplementation(async () => new Uint8Array(1200).fill(7));
+    t.result.size.mockImplementation(async () => Number.NaN);
+    const { results } = await compressFiles([photo], opts());
+    expect(readFileSync(photo.filePath)).toEqual(Buffer.alloc(1000));
+    expect(results[0]).toMatchObject({ unchanged: true, output: { size: 1000 } });
+  });
+
+  test("output.size is the downloaded bytes' length, whatever the header says", async () => {
+    const photo = imageFile(dir, "photo.png", 1000);
+    t.result.toBuffer.mockImplementation(async () => new Uint8Array(600).fill(7));
+    t.result.size.mockImplementation(async () => 999);
+    const { results } = await compressFiles([photo], opts());
+    expect(results[0]!.output.size).toBe(600);
+  });
+
+  test("missing dimensions (NaN) are reported as null, locally and on S3", async () => {
+    t.result.width.mockImplementation(async () => Number.NaN);
+    t.result.height.mockImplementation(async () => Number.NaN);
+    const local = await compressFiles([imageFile(dir, "a.png", 1000)], opts());
+    expect(local.results[0]!.output).toMatchObject({ width: null, height: null });
+    t.meta.width.mockImplementation(async () => Number.NaN);
+    t.meta.height.mockImplementation(async () => Number.NaN);
+    const restore = setEnv({ AWS_ACCESS_KEY_ID: "k", AWS_SECRET_ACCESS_KEY: "s" });
+    try {
+      const s3 = await compressFiles(
+        [imageFile(dir, "b.png", 1000)],
+        opts({ output: "s3://bucket/x/" }),
+      );
+      expect(s3.results[0]!.output).toMatchObject({ width: null, height: null });
+    } finally {
+      restore();
+    }
+  });
+
   test("in place: nothing is written; bytes, inode and mtime unchanged", async () => {
     const photo = imageFile(dir, "photo.png", 1000);
     const before = statSync(photo.filePath);
@@ -1032,7 +1068,7 @@ describe("stopping", () => {
     expect(summary.stopped).toEqual({ reason: "interrupted", notProcessed: 1 });
     // Once the write starts, nothing but the write is left to wait for.
     const writeStarted = open.mock.invocationCallOrder[0]!;
-    for (const fetch of [t.result.size, t.result.mediaType, t.result.width, t.result.height]) {
+    for (const fetch of [t.result.mediaType, t.result.width, t.result.height]) {
       expect(fetch.mock.invocationCallOrder[0]).toBeLessThan(writeStarted);
     }
   });

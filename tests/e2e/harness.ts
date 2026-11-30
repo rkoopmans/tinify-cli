@@ -230,6 +230,7 @@ export interface Report {
     path: string;
     outputPath: string | null;
     relativePath: string;
+    unchanged?: true;
     input: { size: number; type: string };
     output: {
       size: number | null;
