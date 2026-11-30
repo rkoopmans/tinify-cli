@@ -143,7 +143,7 @@ Folder structure is preserved, so `images/icons/logo.png` becomes `compressed/ic
 
 ## Converting formats
 
-`--convert` writes a new file next to the original, with the new extension. **The original file stays where it is.**
+`--convert` writes a new file next to the original, with the new extension. **The original file stays where it is**, unless it already has the target format (see below).
 
 ```bash
 tinify photo.png --convert=webp
@@ -159,7 +159,7 @@ That gives you `photo.png` (unchanged) and `photo.webp` (compressed).
 | `jxl`  | JPEG XL                             |
 | `jpeg` | JPEG                                |
 
-A converted JPEG is named `.jpg`. Converting a `.jpg` or `.jpeg` file to JPEG compresses it in place under its own name. Converting to the format a file already has works like compressing: if the result isn't smaller, the original stays.
+A converted JPEG is named `.jpg`. Converting to the format a file already has (`--convert=jpeg` on a `.jpg` or `.jpeg`, `--convert=webp` on a `.webp`, or `best` when Tinify picks the file's own format) compresses it in place under its own name, like plain `tinify`. If the result isn't smaller, the original stays as it is.
 
 With `best`, Tinify compresses to every format it supports and keeps only the smallest, so the extension you get depends on the image. Flat graphics usually land on WebP; photos often land on AVIF or JPEG XL. Don't rely on the output extension being stable across files — read it from the JSON if you need it.
 
@@ -258,7 +258,7 @@ A result has `unchanged: true` when Tinify couldn't make the image any smaller, 
 
 `tinify` exits `1` if any file failed, or if the JSON couldn't be written (to a full disk, say), `0` otherwise. A path you name that doesn't exist, and a folder tinify can't read, are failures: they're listed in `failures` (`not found`, `can't read this folder (EACCES)`), the rest of the run carries on, and tinify exits `1`. A broken symlink inside a folder is only a warning. A broken image doesn't stop the rest of the run: it's reported, and the other files still compress. Results are listed in the order the files were given.
 
-Some errors would hit every remaining file, such as an invalid key, a monthly limit that has run out, or a full disk. Those stop the run. An `--output` folder that is a file, or that you can't write to, is refused before anything is uploaded. An in-place result is written into the image itself, so it needs no access to the folder. A folder that a new result goes into (with `--convert`, or a subfolder of `--output`) but that you can't add files to fails only the images going there, before they are uploaded; the rest of the run carries on. Files with no result written are listed in `failures` with a message starting `not processed:`, so a script can tell exactly which files to retry. They were never sent, except when Ctrl-C or `kill` stopped one during its upload: that one says `not processed: interrupted during its upload`, may have used a credit, and with an S3 `--output` may have been stored.
+Some errors would hit every remaining file, such as an invalid key, a monthly limit that has run out, or a full disk. Those stop the run. An `--output` folder that is a file, or that you can't write to, is refused before anything is uploaded. An in-place result is written into the image itself, so it needs no access to the folder. A folder that a new result goes into (with `--convert`, or a subfolder of `--output`) but that you can't add files to fails only the images going there, before they are uploaded; the rest of the run carries on. A failure whose message starts with `not processed:` had no result written, so a script can tell which files to retry. Those files were never sent, except when Ctrl-C or `kill` stopped one during its upload: that one says `not processed: interrupted during its upload`, may have used a credit, and with an S3 `--output` may have been stored.
 
 ## All options
 
