@@ -225,7 +225,6 @@ export function listenForStops(controller: AbortController): {
 
 /** Runs the CLI and returns its exit code. User errors are thrown as CliError. */
 export async function run(argv: string[], deps: Deps = defaultDeps): Promise<number> {
-  setApiEndpoint(process.env.TINIFY_API_ENDPOINT);
   const args = parseArgs(argv);
 
   if (args.version || args.command === "version") {
@@ -271,6 +270,7 @@ export async function run(argv: string[], deps: Deps = defaultDeps): Promise<num
   );
 
   if (!args["dry-run"]) {
+    setApiEndpoint(process.env.TINIFY_API_ENDPOINT);
     deps.setTinifyKey(await deps.getApiKey());
     await deps.validateKey();
   }

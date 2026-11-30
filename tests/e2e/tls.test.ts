@@ -30,13 +30,14 @@ describe.each(BUILDS)("%s", (build) => {
     expect(r.stderr).toMatch(/self.signed certificate/i);
   });
 
-  test("an endpoint that isn't https is refused before anything else", async () => {
+  test("an endpoint that isn't https: --version works, a real run is refused before any request", async () => {
     const s = e().sandbox();
-    const r = await s.tinify(["--version"], { TINIFY_API_ENDPOINT: "http://127.0.0.1:1" });
-    expect(r).toEqual({
-      code: 1,
-      stdout: "",
-      stderr: expect.stringContaining("must be an https:// URL"),
-    });
+    const bad = { TINIFY_API_ENDPOINT: "http://127.0.0.1:1" };
+    expect((await s.tinify(["--version"], bad)).code).toBe(0);
+    writeFileSync(s.path("a.png"), "x");
+    const r = await s.tinify([s.path("a.png")], bad);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain("must be an https:// URL");
+    expect(e().api.requests).toHaveLength(0);
   });
 });

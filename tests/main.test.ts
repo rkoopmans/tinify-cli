@@ -4,7 +4,7 @@ import type { CompressOptions } from "../src/compress";
 import { CliError } from "../src/errors";
 import type { ResolvedFile } from "../src/files";
 import { type Deps, run } from "../src/index";
-import { mockUI, silenceConsole } from "./helpers";
+import { mockUI, setEnv, silenceConsole } from "./helpers";
 
 function makeDeps(overrides: Partial<Deps> = {}): Deps {
   return {
@@ -383,5 +383,27 @@ describe("stopping", () => {
       await expect(run(argv("a.png"), makeDeps({ compressFiles }))).rejects.toThrow("boom");
       expect(listenerCounts()).toEqual(before);
     }
+  });
+});
+
+describe("TINIFY_API_ENDPOINT", () => {
+  let restore: () => void;
+  beforeEach(() => {
+    restore = setEnv({ TINIFY_API_ENDPOINT: "http://127.0.0.1:1" });
+  });
+  afterEach(() => restore());
+
+  test("an invalid one doesn't stop --version, --help, config or a dry run", async () => {
+    expect(await run(argv("--version"), makeDeps())).toBe(0);
+    expect(await run(argv("--help"), makeDeps())).toBe(0);
+    expect(await run(argv("config", "--key=k"), makeDeps())).toBe(0);
+    expect(await run(argv("a.png", "--dry-run"), makeDeps())).toBe(0);
+  });
+
+  test("an invalid one fails a real run before the key is used", async () => {
+    const deps = makeDeps();
+    await expect(run(argv("a.png"), deps)).rejects.toThrow("must be an https:// URL");
+    expect(deps.getApiKey).not.toHaveBeenCalled();
+    expect(deps.compressFiles).not.toHaveBeenCalled();
   });
 });
