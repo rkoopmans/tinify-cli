@@ -261,10 +261,14 @@ export async function run(argv: string[], deps: Deps = defaultDeps): Promise<num
   const options = buildCompressOptions(args);
   const mode = args.json || !deps.isTTY() ? "json" : "tui";
   const ui = deps.createUI(mode, { progress: !args["no-progress"], verbose: args.verbose });
-  const files = await deps.resolveFiles(args.positional, (message) => ui.error(message), {
-    outputDir: options.output.kind === "dir" ? options.output.dir : undefined,
-    verbose: (message) => ui.verbose(message),
-  });
+  const { files, failures } = await deps.resolveFiles(
+    args.positional,
+    (message) => ui.error(message),
+    {
+      outputDir: options.output.kind === "dir" ? options.output.dir : undefined,
+      verbose: (message) => ui.verbose(message),
+    },
+  );
 
   if (!args["dry-run"]) {
     deps.setTinifyKey(await deps.getApiKey());
@@ -284,6 +288,7 @@ export async function run(argv: string[], deps: Deps = defaultDeps): Promise<num
       ...options,
       ui: { ...ui, finish },
       signal: controller.signal,
+      inputFailures: failures,
     });
   } finally {
     stops.remove();

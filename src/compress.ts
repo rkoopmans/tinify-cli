@@ -33,6 +33,8 @@ export interface CompressOptions {
    * only the writes in progress are waited for. compressFiles never writes after it returns.
    */
   signal?: AbortSignal;
+  /** Failures from finding the files (resolveFiles). Reported first, in argument order. */
+  inputFailures?: FileFailure[];
 }
 
 /** Mirrors the Tinify API response shape, plus path metadata for CLI use. */
@@ -374,7 +376,9 @@ export async function compressFiles(
     failed.push([index, { path: file.relativePath, message: err.message }]);
   };
 
-  ui.start(files.length);
+  const inputFailures = options.inputFailures ?? [];
+  ui.start(files.length + inputFailures.length);
+  for (const f of inputFailures) ui.onFileError(f.path, new Error(f.message));
 
   const claims = new OutputClaims(files);
   const jobs: Job[] = [];
@@ -470,7 +474,10 @@ export async function compressFiles(
 
   finished = true;
   const left = unsettled.length + skipped.length;
-  const summary: CompressSummary = { results: byIndex(done), failures: byIndex(failed) };
+  const summary: CompressSummary = {
+    results: byIndex(done),
+    failures: [...inputFailures, ...byIndex(failed)],
+  };
   if (left > 0) summary.stopped = { reason, notProcessed: left };
   await ui.finish(summary, options);
   return summary;

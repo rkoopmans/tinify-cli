@@ -55,15 +55,48 @@ describe.each(BUILDS)("%s", (build) => {
       expect(stderr).toBe("");
     });
 
-    test("missing and unsupported inputs are warned about; the rest is done", async () => {
+    test("a missing input is a failure, an unsupported one a warning; the rest is done", async () => {
       const s = e().sandbox();
       const a = writeImage(s.path("a.png"));
       writeFileSync(s.path("notes.txt"), "notes");
-      const { code, stderr } = await s.tinify([s.path("nope.png"), s.path("notes.txt"), a]);
-      expect(code).toBe(0);
-      expect(stderr).toContain("not found");
+      const { code, stdout, stderr } = await s.tinify([s.path("nope.png"), s.path("notes.txt"), a]);
+      expect(code).toBe(1);
+      expect(parseReport(stdout).failures).toEqual([
+        { path: s.path("nope.png"), message: "not found" },
+      ]);
       expect(stderr).toContain("unsupported format");
+      expect(stderr).not.toContain("not found");
       expectResult(a, "a.png", "image/png");
+    });
+
+    test.skipIf(IS_WINDOWS || IS_ROOT)(
+      "an unreadable folder is a failure; the rest is compressed",
+      async () => {
+        const s = e().sandbox();
+        const a = writeImage(s.path("photos", "a.png"));
+        writeImage(s.path("photos", "private", "b.png"));
+        chmodSync(s.path("photos", "private"), 0o000);
+        try {
+          const { code, stdout } = await s.tinify([s.path("photos")]);
+          expect(code).toBe(1);
+          expect(parseReport(stdout).failures).toEqual([
+            { path: s.path("photos", "private"), message: "can't read this folder (EACCES)" },
+          ]);
+          expectResult(a, "a.png", "image/png");
+          expect(uploads()).toBe(1);
+        } finally {
+          chmodSync(s.path("photos", "private"), 0o755);
+        }
+      },
+    );
+
+    test.skipIf(IS_WINDOWS)("a FIFO named among the inputs is a warning", async () => {
+      const s = e().sandbox();
+      const a = writeImage(s.path("a.png"));
+      Bun.spawnSync(["mkfifo", s.path("pipe.png")]);
+      const { code, stderr } = await s.tinify([s.path("pipe.png"), a]);
+      expect(code).toBe(0);
+      expect(stderr).toContain("not a file or folder");
     });
 
     test("the same file twice and overlapping inputs are uploaded once", async () => {

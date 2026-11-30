@@ -31,14 +31,15 @@ describe.skipIf(IS_WINDOWS)("stopping", () => {
       "%s mid-run: ends killed by it, after writing the whole report",
       async (signal) => {
         const s = e().sandbox();
-        // gone.png, given last, is warned about once every image is found: tinify listens
+        // notes.txt, given last, is warned about once every image is found: tinify listens
         // for stops a moment later, and compresses for most of a second after that.
-        const proc = s.start([many, "gone.png", "--dry-run"], {}, { stdoutTo: "> >(cat)" });
+        writeFileSync(s.path("notes.txt"), "notes");
+        const proc = s.start([many, "notes.txt", "--dry-run"], {}, { stdoutTo: "> >(cat)" });
         try {
           const stderr = proc.stderr.getReader();
           const decoder = new TextDecoder();
           let warnings = decoder.decode((await stderr.read()).value);
-          expect(warnings).toContain("not found: gone.png");
+          expect(warnings).toContain("unsupported format: notes.txt");
           await Bun.sleep(100);
           proc.kill(signal);
 

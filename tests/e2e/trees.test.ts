@@ -154,9 +154,23 @@ describe.each(BUILDS)("%s", (build) => {
       "y.png": { kind: "symlink", target: "x.png", type: "file" },
       "a.png": image(),
     });
-    const { stderr } = await s.tinify([s.path("x.png"), s.path("a.png")]);
-    expect(stderr).toContain("not found");
+    const { code, stdout } = await s.tinify([s.path("x.png"), s.path("a.png")]);
+    expect(code).toBe(1);
+    expect(parseReport(stdout).failures).toEqual([{ path: s.path("x.png"), message: "not found" }]);
     expect(isResult(s.path("a.png"), "a.png")).toBe(true);
+  });
+
+  test("a broken symlink inside a walked folder is a warning", async () => {
+    const s = e().sandbox();
+    const root = s.path("root");
+    buildTree(root, {
+      "a.png": image(),
+      "link.png": { kind: "symlink", target: "gone.png", type: "file" },
+    });
+    const { code, stderr } = await s.tinify([root]);
+    expect(code).toBe(0);
+    expect(stderr).toContain(`not found: ${join(root, "link.png")}`);
+    expect(isResult(join(root, "a.png"), "a.png")).toBe(true);
   });
 
   test("a few thousand images, dry run", async () => {
@@ -217,7 +231,6 @@ describe.each(BUILDS)("%s", (build) => {
     expect(existsSync(join(photos, "min", "min"))).toBe(false);
   });
 
-  // The rename takes the name on disk, not the argument's spelling.
   test("photos/* --output=photos/min, run twice: nothing in photos/min is compressed again", async () => {
     const s = e().sandbox();
     const photos = s.path("photos");
@@ -248,6 +261,7 @@ describe.each(BUILDS)("%s", (build) => {
     expect(e().api.requests).toHaveLength(0);
   });
 
+  // The rename takes the name on disk, not the argument's spelling.
   test.skipIf(OS === "linux")(
     "compressing a file named in another case keeps its on-disk name",
     async () => {

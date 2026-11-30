@@ -1214,6 +1214,21 @@ describe("UI calls", () => {
     );
   });
 
+  test("input failures come first in failures, through ui.onFileError", async () => {
+    const a = imageFile(dir, "a.png", 1000);
+    const summary = await compressFiles([a], {
+      ...opts(),
+      inputFailures: [{ path: "gone.png", message: "not found" }],
+    });
+    expect(summary.failures).toEqual([{ path: "gone.png", message: "not found" }]);
+    // The progress bar counts them too: each one advances it.
+    expect(ui.start).toHaveBeenCalledWith(2);
+    expect(ui.onFileError).toHaveBeenCalledWith(
+      "gone.png",
+      expect.objectContaining({ message: "not found" }),
+    );
+  });
+
   test("verbose messages for upload, convert, resize and completion", async () => {
     await compressFiles(
       [imageFile(dir, "photo.png")],

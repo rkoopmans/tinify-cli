@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
-import { mkdirSync, symlinkSync } from "node:fs";
+import { chmodSync, mkdirSync, symlinkSync } from "node:fs";
 import * as fsp from "node:fs/promises";
 import { join, sep } from "node:path";
 
 import { CliError } from "../src/errors";
 import { realPath, resolveFiles } from "../src/files";
-import { cleanDir, tempDir, touchFile } from "./helpers";
+import { cleanDir, IS_ROOT, IS_WINDOWS, tempDir, touchFile } from "./helpers";
 
 describe("resolveFiles", () => {
   let dir: string;
@@ -20,12 +20,14 @@ describe("resolveFiles", () => {
 
   test("single file → absolute filePath, basename as relativePath", async () => {
     const f = touchFile(dir, "image.png");
-    expect(await resolveFiles([f], warn)).toEqual([{ filePath: f, relativePath: "image.png" }]);
+    expect((await resolveFiles([f], warn)).files).toEqual([
+      { filePath: f, relativePath: "image.png" },
+    ]);
   });
 
   test("every supported extension, case-insensitively", async () => {
     const names = ["a.png", "b.jpg", "c.jpeg", "d.webp", "e.avif", "f.jxl", "g.PNG", "h.JPG"];
-    const files = await resolveFiles(
+    const { files } = await resolveFiles(
       names.map((n) => touchFile(dir, n)),
       warn,
     );
@@ -34,15 +36,86 @@ describe("resolveFiles", () => {
 
   test("unsupported files are warned about and skipped", async () => {
     const good = touchFile(dir, "ok.png");
-    const files = await resolveFiles([touchFile(dir, "anim.gif"), good], warn);
+    const { files } = await resolveFiles([touchFile(dir, "anim.gif"), good], warn);
     expect(files.map((f) => f.filePath)).toEqual([good]);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("unsupported format"));
   });
 
-  test("missing files are warned about and skipped", async () => {
+  test("a missing path is a failure, not a warning", async () => {
     const good = touchFile(dir, "ok.png");
-    await resolveFiles([join(dir, "nope.png"), good], warn);
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining("not found"));
+    const gone = join(dir, "nope.png");
+    const { files, failures } = await resolveFiles([gone, good], warn);
+    expect(files.map((f) => f.filePath)).toEqual([good]);
+    expect(failures).toEqual([{ path: gone, message: "not found" }]);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  describe.skipIf(IS_WINDOWS || IS_ROOT)("folders that can't be read", () => {
+    test("an unreadable subfolder is a failure; the rest is found", async () => {
+      const photos = join(dir, "photos");
+      touchFile(dir, "photos/a.png");
+      touchFile(dir, "photos/private folder/b.png");
+      chmodSync(join(photos, "private folder"), 0o000);
+      try {
+        const { files, failures } = await resolveFiles([photos], warn);
+        expect(files.map((f) => f.relativePath)).toEqual(["a.png"]);
+        expect(failures).toEqual([
+          { path: join(photos, "private folder"), message: "can't read this folder (EACCES)" },
+        ]);
+      } finally {
+        chmodSync(join(photos, "private folder"), 0o755);
+      }
+    });
+
+    test("a named folder that can't be read is a failure under its name", async () => {
+      const priv = join(dir, "private");
+      touchFile(dir, "private/b.png");
+      touchFile(dir, "a.png");
+      chmodSync(priv, 0o000);
+      try {
+        const { failures } = await resolveFiles([priv, join(dir, "a.png")], warn);
+        expect(failures).toEqual([{ path: priv, message: "can't read this folder (EACCES)" }]);
+      } finally {
+        chmodSync(priv, 0o755);
+      }
+    });
+
+    test("a path named inside a folder that can't be read: can't read it", async () => {
+      const inside = join(dir, "private", "b.png");
+      touchFile(dir, "private/b.png");
+      touchFile(dir, "a.png");
+      chmodSync(join(dir, "private"), 0o000);
+      try {
+        const { failures } = await resolveFiles([inside, join(dir, "a.png")], warn);
+        expect(failures).toEqual([{ path: inside, message: "can't read it (EACCES)" }]);
+      } finally {
+        chmodSync(join(dir, "private"), 0o755);
+      }
+    });
+  });
+
+  test("a broken symlink inside a folder is a warning", async () => {
+    touchFile(dir, "photos/a.png");
+    const link = join(dir, "photos", "link.png");
+    symlinkSync("gone.png", link, "file");
+    const { files, failures } = await resolveFiles([join(dir, "photos")], warn);
+    expect(files.map((f) => f.relativePath)).toEqual(["a.png"]);
+    expect(failures).toEqual([]);
+    expect(warn).toHaveBeenCalledWith(`tinify: not found: ${link}`);
+  });
+
+  test.skipIf(IS_WINDOWS)("a FIFO named directly is a warning", async () => {
+    const fifo = join(dir, "pipe.png");
+    Bun.spawnSync(["mkfifo", fifo]);
+    const { failures } = await resolveFiles([fifo, touchFile(dir, "ok.png")], warn);
+    expect(failures).toEqual([]);
+    expect(warn).toHaveBeenCalledWith(`tinify: not a file or folder: ${fifo}`);
+  });
+
+  test("nothing left: each failure is warned about, then CliError", async () => {
+    const gone = join(dir, "nope.png");
+    await expect(resolveFiles([gone], warn)).rejects.toThrow("no valid image files found");
+    expect(warn).toHaveBeenCalledWith(`tinify: ${gone}: not found`);
   });
 
   test("no usable files → CliError", async () => {
@@ -58,7 +131,7 @@ describe("resolveFiles", () => {
     touchFile(dir, "readme.txt");
     mkdirSync(join(dir, "empty"));
 
-    const files = await resolveFiles([dir], warn);
+    const { files } = await resolveFiles([dir], warn);
     expect(files.map((f) => f.relativePath).toSorted()).toEqual(
       ["a.png", join("sub", "b.jpg"), join("sub", "deep", "c.webp")].toSorted(),
     );
@@ -67,14 +140,14 @@ describe("resolveFiles", () => {
 
   test("the same file named twice is listed once", async () => {
     const f = touchFile(dir, "a.png");
-    expect(await resolveFiles([f, f, join(dir, ".", "a.png")], warn)).toHaveLength(1);
+    expect((await resolveFiles([f, f, join(dir, ".", "a.png")], warn)).files).toHaveLength(1);
   });
 
   test("overlapping inputs list each file once, from the outermost folder", async () => {
     touchFile(dir, "top.png");
     const inner = touchFile(dir, "sub/inner.png");
 
-    const files = await resolveFiles([dir, join(dir, "sub"), inner], warn);
+    const { files } = await resolveFiles([dir, join(dir, "sub"), inner], warn);
     expect(files).toHaveLength(2);
     expect(files.find((f) => f.filePath === inner)?.relativePath).toBe(join("sub", "inner.png"));
   });
@@ -82,7 +155,7 @@ describe("resolveFiles", () => {
   test("a subfolder named before its folder: the folder's path wins, first position kept", async () => {
     const logo = touchFile(dir, "images/icons/logo.png");
     const top = touchFile(dir, "images/top.png");
-    const files = await resolveFiles([join(dir, "images", "icons"), join(dir, "images")], warn);
+    const { files } = await resolveFiles([join(dir, "images", "icons"), join(dir, "images")], warn);
     expect(files).toEqual([
       { filePath: logo, relativePath: join("icons", "logo.png") },
       { filePath: top, relativePath: "top.png" },
@@ -91,7 +164,7 @@ describe("resolveFiles", () => {
 
   test("a file named directly and reached through its folder takes the folder's path", async () => {
     const logo = touchFile(dir, "images/icons/logo.png");
-    const files = await resolveFiles([logo, join(dir, "images")], warn);
+    const { files } = await resolveFiles([logo, join(dir, "images")], warn);
     expect(files).toEqual([{ filePath: logo, relativePath: join("icons", "logo.png") }]);
   });
 
@@ -99,7 +172,7 @@ describe("resolveFiles", () => {
     const a = touchFile(dir, "photos/a.png");
     symlinkSync(join(dir, "photos"), join(dir, "photos-link"), "dir");
 
-    const files = await resolveFiles([join(dir, "photos"), join(dir, "photos-link")], warn);
+    const { files } = await resolveFiles([join(dir, "photos"), join(dir, "photos-link")], warn);
     expect(files).toEqual([{ filePath: a, relativePath: "a.png" }]);
   });
 
@@ -107,8 +180,8 @@ describe("resolveFiles", () => {
     const a = touchFile(dir, "photos/a.png");
     symlinkSync(a, join(dir, "photos", "b.png"), "file");
 
-    expect(await resolveFiles([join(dir, "photos")], warn)).toHaveLength(1);
-    expect(await resolveFiles([join(dir, "photos", "b.png"), a], warn)).toHaveLength(1);
+    expect((await resolveFiles([join(dir, "photos")], warn)).files).toHaveLength(1);
+    expect((await resolveFiles([join(dir, "photos", "b.png"), a], warn)).files).toHaveLength(1);
   });
 
   describe("the --output folder inside an input folder", () => {
@@ -116,7 +189,7 @@ describe("resolveFiles", () => {
       touchFile(dir, "photos/a.png");
       touchFile(dir, "photos/min/a.png");
       const verbose = mock((_message: string) => {});
-      const files = await resolveFiles([join(dir, "photos")], warn, {
+      const { files } = await resolveFiles([join(dir, "photos")], warn, {
         outputDir: join(dir, "photos", "min"),
         verbose,
       });
@@ -131,11 +204,11 @@ describe("resolveFiles", () => {
       touchFile(dir, "photos/a.png");
       touchFile(dir, "photos/min/a.png");
       symlinkSync(join(dir, "photos", "min"), join(dir, "link"), "dir");
-      const viaLink = await resolveFiles([join(dir, "photos")], warn, {
+      const { files: viaLink } = await resolveFiles([join(dir, "photos")], warn, {
         outputDir: join(dir, "link"),
       });
       expect(viaLink.map((f) => f.relativePath)).toEqual(["a.png"]);
-      const viaDots = await resolveFiles([join(dir, "photos")], warn, {
+      const { files: viaDots } = await resolveFiles([join(dir, "photos")], warn, {
         outputDir: join(dir, "photos", "x", "..", "min"),
       });
       expect(viaDots.map((f) => f.relativePath)).toEqual(["a.png"]);
@@ -145,7 +218,7 @@ describe("resolveFiles", () => {
       const a = touchFile(dir, "photos/a.png");
       touchFile(dir, "photos/min/a.png");
       const min = join(dir, "photos", "min");
-      const files = await resolveFiles([a, min], warn, { outputDir: min });
+      const { files } = await resolveFiles([a, min], warn, { outputDir: min });
       expect(files.map((f) => f.filePath)).toEqual([a]);
       expect(warn).toHaveBeenCalledWith(`tinify: skipping ${min}: it's the --output folder`);
     });
@@ -154,7 +227,7 @@ describe("resolveFiles", () => {
       const a = touchFile(dir, "photos/a.png");
       touchFile(dir, "photos/min/a.png");
       const min = join(dir, "photos", "min");
-      const files = await resolveFiles([a, min], warn, { outputDir: min + sep });
+      const { files } = await resolveFiles([a, min], warn, { outputDir: min + sep });
       expect(files.map((f) => f.filePath)).toEqual([a]);
     });
 
@@ -181,7 +254,7 @@ describe("resolveFiles", () => {
     const spy = spyOn(fsp, "readdir").mockImplementation(((path: unknown, ...rest: unknown[]) =>
       path === bigDir ? Promise.resolve(fakeEntries) : realReaddir(path, ...rest)) as never);
     try {
-      expect(await resolveFiles([dir], warn)).toHaveLength(700_000);
+      expect((await resolveFiles([dir], warn)).files).toHaveLength(700_000);
     } finally {
       spy.mockRestore();
     }
@@ -230,7 +303,7 @@ describe("realPath", () => {
     touchFile(dir, "photos/a.png");
     const spy = eisdir();
     try {
-      expect(await resolveFiles([join(dir, "photos")], warn)).toHaveLength(1);
+      expect((await resolveFiles([join(dir, "photos")], warn)).files).toHaveLength(1);
     } finally {
       spy.mockRestore();
     }

@@ -11,7 +11,10 @@ function makeDeps(overrides: Partial<Deps> = {}): Deps {
     getApiKey: mock(async () => "fake-key"),
     setApiKey: mock(async () => {}),
     validateKey: mock(async () => {}),
-    resolveFiles: mock(async () => [{ filePath: "/abs/a.png", relativePath: "a.png" }]),
+    resolveFiles: mock(async () => ({
+      files: [{ filePath: "/abs/a.png", relativePath: "a.png" }],
+      failures: [],
+    })),
     compressFiles: mock(async () => ({ results: [], failures: [] })),
     register: mock(() => {}),
     createUI: mock(() => mockUI()),
@@ -123,7 +126,10 @@ describe("compressing", () => {
       };
     const deps = makeDeps({
       resolveFiles: mock(
-        track("resolveFiles", [{ filePath: "/abs/a.png", relativePath: "a.png" }]),
+        track("resolveFiles", {
+          files: [{ filePath: "/abs/a.png", relativePath: "a.png" }],
+          failures: [],
+        }),
       ),
       getApiKey: mock(track("getApiKey", "fake-key")),
       validateKey: mock(track("validateKey", undefined)),
@@ -178,16 +184,31 @@ describe("compressing", () => {
     const deps = makeDeps({
       createUI: mock(() => ui),
       resolveFiles: mock(async (_inputs: string[], warn: (m: string) => void) => {
-        warn("tinify: not found: x.png");
-        return [{ filePath: "/abs/a.png", relativePath: "a.png" }];
+        warn("tinify: unsupported format: notes.txt");
+        return { files: [{ filePath: "/abs/a.png", relativePath: "a.png" }], failures: [] };
       }),
     });
-    await run(argv("a.png", "x.png"), deps);
-    expect(deps.resolveFiles).toHaveBeenCalledWith(["a.png", "x.png"], expect.any(Function), {
+    await run(argv("a.png", "notes.txt"), deps);
+    expect(deps.resolveFiles).toHaveBeenCalledWith(["a.png", "notes.txt"], expect.any(Function), {
       outputDir: undefined,
       verbose: expect.any(Function),
     });
-    expect(ui.error).toHaveBeenCalledWith("tinify: not found: x.png");
+    expect(ui.error).toHaveBeenCalledWith("tinify: unsupported format: notes.txt");
+  });
+
+  test("input failures from resolveFiles reach compressFiles", async () => {
+    const failures = [{ path: "x.png", message: "not found" }];
+    const deps = makeDeps({
+      resolveFiles: mock(async () => ({
+        files: [{ filePath: "/abs/a.png", relativePath: "a.png" }],
+        failures,
+      })),
+    });
+    await run(argv("a.png", "x.png"), deps);
+    expect(deps.compressFiles).toHaveBeenCalledWith(
+      [{ filePath: "/abs/a.png", relativePath: "a.png" }],
+      expect.objectContaining({ inputFailures: failures }),
+    );
   });
 
   test("the --output folder is passed to resolveFiles", async () => {
@@ -333,7 +354,10 @@ describe("stopping", () => {
       };
     const deps = makeDeps({
       resolveFiles: mock(
-        record("resolveFiles", [{ filePath: "/abs/a.png", relativePath: "a.png" }]),
+        record("resolveFiles", {
+          files: [{ filePath: "/abs/a.png", relativePath: "a.png" }],
+          failures: [],
+        }),
       ),
       validateKey: mock(record("validateKey", undefined)),
       compressFiles: mock(record("compressFiles", { results: [], failures: [] })),
