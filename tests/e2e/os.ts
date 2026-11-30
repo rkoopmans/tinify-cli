@@ -31,6 +31,20 @@ function currentSid(): string {
   return sid;
 }
 
+/**
+ * Windows, as an elevated administrator (High or System integrity), which GitHub's runners
+ * are: such a process can bypass ACL denies, depending on how a runtime opens files, so
+ * ACL-based tests can't be trusted there. They run on a normal Windows account.
+ */
+function isElevated(): boolean {
+  if (!IS_WINDOWS) return false;
+  const out = Bun.spawnSync([system32("whoami.exe"), "/groups"]).stdout.toString();
+  return out.includes("S-1-16-12288") || out.includes("S-1-16-16384");
+}
+
+/** ACL denies can be tested here: Windows, not elevated. */
+export const CAN_TEST_ACLS = IS_WINDOWS && !isElevated();
+
 /** Runs icacls.exe directly, with literal arguments: no shell, no path rewriting. */
 function icacls(args: string[]): string {
   const result = Bun.spawnSync([system32("icacls.exe"), ...args]);

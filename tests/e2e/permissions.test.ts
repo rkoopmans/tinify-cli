@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { BUILDS } from "./harness";
 import { readMarker, writeImage } from "./images";
 import { knownBug, setupOnce } from "./known-bug";
-import { hasDenyEntry, IS_ROOT, IS_WINDOWS, isWriteBlocked, OS, protect } from "./os";
+import { CAN_TEST_ACLS, hasDenyEntry, IS_ROOT, IS_WINDOWS, isWriteBlocked, protect } from "./os";
 import { useE2E } from "./setup";
 
 const isResult = (path: string) => readMarker(readFileSync(path))?.gen === 1;
@@ -74,7 +74,7 @@ describe.each(BUILDS)("%s", (build) => {
     },
   );
 
-  describe.skipIf(OS !== "win32")("an ACL-protected image", () => {
+  describe.skipIf(!CAN_TEST_ACLS)("an ACL-protected image", () => {
     const setup = setupOnce(async () => {
       const s = e().sandbox();
       const a = writeImage(s.path("a.png"));
@@ -107,7 +107,7 @@ describe.each(BUILDS)("%s", (build) => {
     );
   });
 
-  describe.skipIf(OS !== "win32")("a denied --output folder", () => {
+  describe.skipIf(!CAN_TEST_ACLS)("a denied --output folder", () => {
     const setup = setupOnce(async () => {
       const s = e().sandbox();
       const a = writeImage(s.path("a.png"));
@@ -129,7 +129,8 @@ describe.each(BUILDS)("%s", (build) => {
     });
   });
 
-  describe.skipIf(IS_ROOT)("images in a read-only folder", () => {
+  // On Windows the folder is protected with an ACL, which an elevated process can bypass.
+  describe.skipIf(IS_ROOT || (IS_WINDOWS && !CAN_TEST_ACLS))("images in a read-only folder", () => {
     const setup = setupOnce(async () => {
       const s = e().sandbox();
       const a = writeImage(s.path("dir", "a.png"));
