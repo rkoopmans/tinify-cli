@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { EventEmitter } from "node:events";
 import { join } from "node:path";
 
 import { clackMock, resetClackMock, silenceConsole } from "./helpers";
@@ -7,7 +8,7 @@ mock.module("@clack/prompts", () => clackMock);
 
 import type { CompressResult, FileFailure } from "../src/compress";
 import { parseOutputTarget } from "../src/output";
-import { createUI, formatResultLine, isTTY, summaryMessage } from "../src/ui";
+import { createUI, formatResultLine, ignoreBrokenPipe, isTTY, summaryMessage } from "../src/ui";
 
 const inPlace = parseOutputTarget(undefined);
 const toS3 = parseOutputTarget("s3://bucket/");
@@ -312,3 +313,19 @@ describe("TUI mode", () => {
 function failureOf(path: string): FileFailure {
   return { path, message: "boom" };
 }
+
+const writeError = (code: string) => Object.assign(new Error(`write ${code}`), { code });
+
+describe("ignoreBrokenPipe", () => {
+  test("a reader that went away (EPIPE) is not an error", () => {
+    const stream = new EventEmitter();
+    ignoreBrokenPipe(stream);
+    expect(() => stream.emit("error", writeError("EPIPE"))).not.toThrow();
+  });
+
+  test("other write errors still are", () => {
+    const stream = new EventEmitter();
+    ignoreBrokenPipe(stream);
+    expect(() => stream.emit("error", writeError("EIO"))).toThrow("write EIO");
+  });
+});

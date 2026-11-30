@@ -8,7 +8,7 @@ import { join } from "node:path";
 
 import { cleanDir, tempDir } from "../helpers";
 import { ACCEPTED_KEY, CERT_PATH, type FakeApi, startFakeApi } from "./fake-api";
-import { type Build, builtCli, type CliResult, runCli } from "./harness";
+import { type Build, builtCli, type CliResult, runCli, type RunOptions } from "./harness";
 
 // Each test starts the CLI at least once; Windows is slow to start processes.
 setDefaultTimeout(60_000);
@@ -20,7 +20,11 @@ export interface Sandbox {
   home: string;
   path(...parts: string[]): string;
   /** Runs this build against the fake, with TINIFY_API_KEY=ACCEPTED_KEY unless `env` overrides it. */
-  tinify(args: readonly string[], env?: Record<string, string | undefined>): Promise<CliResult>;
+  tinify(
+    args: readonly string[],
+    env?: Record<string, string | undefined>,
+    run?: Pick<RunOptions, "closeStdoutEarly">,
+  ): Promise<CliResult>;
 }
 
 export interface E2E {
@@ -61,8 +65,9 @@ export function useE2E(build: Build): () => E2E {
       work,
       home,
       path: (...parts) => join(work, ...parts),
-      tinify: (args, env = {}) =>
+      tinify: (args, env = {}, run = {}) =>
         runCli(cli, args, {
+          ...run,
           cwd: work,
           home,
           env: {

@@ -12,7 +12,7 @@ import { CONVERT_FORMATS, CONVERT_HELP, isConvertFormat } from "./formats";
 import { parseOutputTarget } from "./output";
 import { register } from "./register";
 import { buildResizeOptions, RESIZE_HELP } from "./resize";
-import { createUI, isTTY } from "./ui";
+import { createUI, ignoreBrokenPipe, isTTY } from "./ui";
 
 const HELP = `tinify — Compress images using the Tinify API
 
@@ -222,6 +222,7 @@ export async function run(argv: string[], deps: Deps = defaultDeps): Promise<num
 }
 
 if (import.meta.main) {
+  ignoreBrokenPipe(process.stdout);
   run(process.argv).then(
     (code) => {
       process.exitCode = code;

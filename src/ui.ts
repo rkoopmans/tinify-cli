@@ -23,6 +23,17 @@ export function isTTY(): boolean {
   return !!process.stdout.isTTY;
 }
 
+/**
+ * A reader that stops early (`tinify dir | head`) closes the pipe, and the next write to it
+ * fails with EPIPE. The rest of the output has nowhere to go; that isn't an error, and the
+ * run's own exit code stands. Other write errors are thrown as before.
+ */
+export function ignoreBrokenPipe(stream: NodeJS.EventEmitter): void {
+  stream.on("error", (err: NodeJS.ErrnoException) => {
+    if (err.code !== "EPIPE") throw err;
+  });
+}
+
 function savings(inputSize: number, outputSize: number): number {
   if (!inputSize) return 0;
   return ((inputSize - outputSize) / inputSize) * 100;

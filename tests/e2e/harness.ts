@@ -120,6 +120,17 @@ export interface RunOptions {
   /** Added to the environment; `undefined` removes a variable. */
   env?: Record<string, string | undefined>;
   timeoutMs?: number;
+  /** Stop reading stdout after its first chunk and close it, as `tinify … | head` does. */
+  closeStdoutEarly?: boolean;
+}
+
+/** All of `stream`, or with `closeEarly`, its first chunk, after which it is closed. */
+async function readOutput(stream: ReadableStream<Uint8Array>, closeEarly = false): Promise<string> {
+  if (!closeEarly) return new Response(stream).text();
+  const reader = stream.getReader();
+  const { value } = await reader.read();
+  await reader.cancel();
+  return new TextDecoder().decode(value);
 }
 
 /**
@@ -156,7 +167,7 @@ function childEnv(home: string, extra: Record<string, string | undefined>): Reco
 export async function runCli(
   command: string,
   args: readonly string[],
-  { cwd, home, env = {}, timeoutMs = 30_000 }: RunOptions,
+  { cwd, home, env = {}, timeoutMs = 30_000, closeStdoutEarly }: RunOptions,
 ): Promise<CliResult> {
   const { cmd, windowsVerbatimArguments } = commandLine(command, args);
   const proc = Bun.spawn(cmd, {
@@ -167,8 +178,8 @@ export async function runCli(
     stderr: "pipe",
     windowsVerbatimArguments,
   });
-  const stdout = new Response(proc.stdout).text();
-  const stderr = new Response(proc.stderr).text();
+  const stdout = readOutput(proc.stdout, closeStdoutEarly);
+  const stderr = readOutput(proc.stderr);
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<"timeout">((resolve) => {

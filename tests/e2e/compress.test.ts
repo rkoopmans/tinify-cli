@@ -315,6 +315,21 @@ describe.each(BUILDS)("%s", (build) => {
       expect(readFileSync(a)).toEqual(before);
     });
 
+    test("a reader that stops early (tinify … | head) is not an error", async () => {
+      const s = e().sandbox();
+      // A report well past the 64 KiB a pipe holds, so the CLI is still writing when the reader goes.
+      for (let i = 0; i < 1000; i++) writeImage(s.path("many", `${i}.png`), "png", "x", 200);
+      const { code, stderr } = await s.tinify(
+        [s.path("many"), "--dry-run"],
+        {},
+        {
+          closeStdoutEarly: true,
+        },
+      );
+      expect(stderr).not.toContain("EPIPE");
+      expect(code).toBe(0);
+    });
+
     test("--json prints the same report", async () => {
       const s = e().sandbox();
       const { code, stdout } = await s.tinify([writeImage(s.path("a.png")), "--json"]);
