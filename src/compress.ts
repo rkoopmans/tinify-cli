@@ -1,12 +1,12 @@
 import { constants } from "node:fs";
-import { access, lstat, mkdir, readFile, realpath, stat } from "node:fs/promises";
+import { access, lstat, mkdir, readFile, stat } from "node:fs/promises";
 import { dirname } from "node:path";
 
 import tinify from "tinify";
 
 import { formatBytes } from "./bytes";
 import { CliError, OutputCollisionError, OutputExistsError } from "./errors";
-import type { ResolvedFile } from "./files";
+import { realPath, type ResolvedFile } from "./files";
 import { type ConvertFormat, convertMime, mimeForFile } from "./formats";
 import {
   isS3Folder,
@@ -152,14 +152,14 @@ async function checkDestination(
 ): Promise<"in-place" | "new"> {
   let existing: string;
   try {
-    existing = await realpath(outputPath);
+    existing = await realPath(outputPath);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
     if (await lstat(outputPath).catch(ignoreMissing)) throw new OutputExistsError(outputPath);
     await checkFolderWritable(dirname(outputPath));
     return "new";
   }
-  if (existing !== (await realpath(inputPath))) throw new OutputExistsError(outputPath);
+  if (existing !== (await realPath(inputPath))) throw new OutputExistsError(outputPath);
   await checkFileWritable(outputPath);
   return "in-place";
 }

@@ -4,7 +4,7 @@ import * as fsp from "node:fs/promises";
 import { join } from "node:path";
 
 import { CliError } from "../src/errors";
-import { resolveFiles } from "../src/files";
+import { realPath, resolveFiles } from "../src/files";
 import { cleanDir, tempDir, touchFile } from "./helpers";
 
 describe("resolveFiles", () => {
@@ -152,4 +152,53 @@ describe("resolveFiles", () => {
       spy.mockRestore();
     }
   }, 20_000);
+});
+
+const eisdir = () =>
+  spyOn(fsp, "realpath").mockImplementation((async () => {
+    throw Object.assign(new Error("EISDIR: illegal operation on a directory, realpath"), {
+      code: "EISDIR",
+    });
+  }) as never);
+
+describe("realPath", () => {
+  let dir: string;
+  let warn: ReturnType<typeof mock<(message: string) => void>>;
+
+  beforeEach(() => {
+    dir = tempDir();
+    warn = mock(() => {});
+  });
+
+  afterEach(() => cleanDir(dir));
+
+  test("EISDIR (some Windows virtual drives) falls back to the resolved path", async () => {
+    const spy = eisdir();
+    try {
+      expect(await realPath(join(dir, "x", "..", "a.png"))).toBe(join(dir, "a.png"));
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test.each(["ENAMETOOLONG", "ENOENT", "EACCES"])("%s is thrown as it is", async (code) => {
+    const spy = spyOn(fsp, "realpath").mockImplementation((async () => {
+      throw Object.assign(new Error(code), { code });
+    }) as never);
+    try {
+      await expect(realPath(join(dir, "a.png"))).rejects.toMatchObject({ code });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test("resolveFiles works where every realpath fails with EISDIR", async () => {
+    touchFile(dir, "photos/a.png");
+    const spy = eisdir();
+    try {
+      expect(await resolveFiles([join(dir, "photos")], warn)).toHaveLength(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });

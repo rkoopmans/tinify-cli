@@ -4,6 +4,19 @@ import { basename, join, relative, resolve } from "node:path";
 import { CliError } from "./errors";
 import { isSupportedImage } from "./formats";
 
+/**
+ * `realpath`, except where it fails with EISDIR (some Windows virtual drives): there
+ * the resolved path stands in. Any other error is thrown as it is.
+ */
+export async function realPath(path: string): Promise<string> {
+  try {
+    return await realpath(path);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "EISDIR") return resolve(path);
+    throw err;
+  }
+}
+
 export interface ResolvedFile {
   filePath: string;
   relativePath: string;
@@ -36,18 +49,18 @@ async function walkDir(
   for (const entry of entries) {
     const fullPath = join(dir, entry.name);
     if (entry.isDirectory()) {
-      const realPath = join(realDir, entry.name);
-      if (realPath === options.skipRealDir) {
+      const realSub = join(realDir, entry.name);
+      if (realSub === options.skipRealDir) {
         options.verbose?.(`skipping ${fullPath}: it's the --output folder`);
         continue;
       }
-      await walkDir(fullPath, realPath, options, results);
+      await walkDir(fullPath, realSub, options, results);
     } else if (isSupportedImage(entry.name)) {
       // A symlinked image's real path is its target's; any other file's is derived.
-      const realPath = entry.isSymbolicLink()
-        ? await realpath(fullPath).catch(() => join(realDir, entry.name))
+      const realFile = entry.isSymbolicLink()
+        ? await realPath(fullPath).catch(() => join(realDir, entry.name))
         : join(realDir, entry.name);
-      results.push({ filePath: fullPath, realPath });
+      results.push({ filePath: fullPath, realPath: realFile });
     }
   }
 }
@@ -63,11 +76,11 @@ export async function resolveFiles(
   options: { outputDir?: string; verbose?: (message: string) => void } = {},
 ): Promise<ResolvedFile[]> {
   const skipRealDir = options.outputDir
-    ? await realpath(options.outputDir).catch(() => undefined)
+    ? await realPath(options.outputDir).catch(() => undefined)
     : undefined;
   const files = new Map<string, ResolvedFile>();
-  const add = (filePath: string, realPath: string, relativePath: string) => {
-    if (!files.has(realPath)) files.set(realPath, { filePath, relativePath });
+  const add = (filePath: string, real: string, relativePath: string) => {
+    if (!files.has(real)) files.set(real, { filePath, relativePath });
   };
 
   for (const input of inputs) {
@@ -80,13 +93,13 @@ export async function resolveFiles(
     }
 
     if (info.isDirectory()) {
-      const realInput = await realpath(absPath);
+      const realInput = await realPath(absPath);
       const walked: WalkedFile[] = [];
       await walkDir(absPath, realInput, { skipRealDir, verbose: options.verbose }, walked);
       for (const f of walked) add(f.filePath, f.realPath, relative(absPath, f.filePath));
     } else if (info.isFile()) {
       if (isSupportedImage(absPath)) {
-        add(absPath, await realpath(absPath), basename(absPath));
+        add(absPath, await realPath(absPath), basename(absPath));
       } else {
         warn(`tinify: unsupported format: ${input}`);
       }
