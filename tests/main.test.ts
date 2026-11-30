@@ -183,8 +183,20 @@ describe("compressing", () => {
       }),
     });
     await run(argv("a.png", "x.png"), deps);
-    expect(deps.resolveFiles).toHaveBeenCalledWith(["a.png", "x.png"], expect.any(Function));
+    expect(deps.resolveFiles).toHaveBeenCalledWith(["a.png", "x.png"], expect.any(Function), {
+      outputDir: undefined,
+      verbose: expect.any(Function),
+    });
     expect(ui.error).toHaveBeenCalledWith("tinify: not found: x.png");
+  });
+
+  test("the --output folder is passed to resolveFiles", async () => {
+    const deps = makeDeps();
+    await run(argv("photos", "--output=photos/min"), deps);
+    expect(deps.resolveFiles).toHaveBeenCalledWith(["photos"], expect.any(Function), {
+      outputDir: "photos/min",
+      verbose: expect.any(Function),
+    });
   });
 
   test.each([

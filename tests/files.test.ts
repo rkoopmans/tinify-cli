@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 
 import { CliError } from "../src/errors";
@@ -76,5 +76,43 @@ describe("resolveFiles", () => {
     const files = await resolveFiles([dir, join(dir, "sub"), inner], warn);
     expect(files).toHaveLength(2);
     expect(files.find((f) => f.filePath === inner)?.relativePath).toBe(join("sub", "inner.png"));
+  });
+  describe("the --output folder inside an input folder", () => {
+    test("is skipped", async () => {
+      touchFile(dir, "photos/a.png");
+      touchFile(dir, "photos/min/a.png");
+      const verbose = mock((_message: string) => {});
+      const files = await resolveFiles([join(dir, "photos")], warn, {
+        outputDir: join(dir, "photos", "min"),
+        verbose,
+      });
+      expect(files.map((f) => f.relativePath)).toEqual(["a.png"]);
+      expect(verbose).toHaveBeenCalledTimes(1);
+      expect(verbose).toHaveBeenCalledWith(
+        `skipping ${join(dir, "photos", "min")}: it's the --output folder`,
+      );
+    });
+
+    test("also when --output names it through a symlink or a relative path", async () => {
+      touchFile(dir, "photos/a.png");
+      touchFile(dir, "photos/min/a.png");
+      symlinkSync(join(dir, "photos", "min"), join(dir, "link"));
+      const viaLink = await resolveFiles([join(dir, "photos")], warn, {
+        outputDir: join(dir, "link"),
+      });
+      expect(viaLink.map((f) => f.relativePath)).toEqual(["a.png"]);
+      const viaDots = await resolveFiles([join(dir, "photos")], warn, {
+        outputDir: join(dir, "photos", "x", "..", "min"),
+      });
+      expect(viaDots.map((f) => f.relativePath)).toEqual(["a.png"]);
+    });
+
+    test("named as an input itself, it is walked", async () => {
+      touchFile(dir, "photos/a.png");
+      touchFile(dir, "photos/min/a.png");
+      const min = join(dir, "photos", "min");
+      const files = await resolveFiles([min], warn, { outputDir: min });
+      expect(files.map((f) => f.relativePath)).toEqual(["a.png"]);
+    });
   });
 });

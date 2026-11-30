@@ -1,4 +1,4 @@
-import { readdir, stat } from "node:fs/promises";
+import { readdir, realpath, stat } from "node:fs/promises";
 import { basename, join, relative, resolve } from "node:path";
 
 import { CliError } from "./errors";
@@ -9,13 +9,28 @@ export interface ResolvedFile {
   relativePath: string;
 }
 
-async function walkDir(dir: string): Promise<string[]> {
+interface WalkOptions {
+  /** Real path of the --output folder; a subfolder that is it isn't walked. */
+  skipRealDir?: string;
+  verbose?: (message: string) => void;
+}
+
+/**
+ * `realDir` is the real path of `dir`, derived from the input folder's real path
+ * and the relative path, so no syscall is needed per folder.
+ */
+async function walkDir(dir: string, realDir: string, options: WalkOptions): Promise<string[]> {
   const results: string[] = [];
   const entries = await readdir(dir, { withFileTypes: true });
   for (const entry of entries) {
     const fullPath = join(dir, entry.name);
     if (entry.isDirectory()) {
-      results.push(...(await walkDir(fullPath)));
+      const realPath = join(realDir, entry.name);
+      if (realPath === options.skipRealDir) {
+        options.verbose?.(`skipping ${fullPath}: it's the --output folder`);
+        continue;
+      }
+      results.push(...(await walkDir(fullPath, realPath, options)));
     } else if (isSupportedImage(entry.name)) {
       results.push(fullPath);
     }
@@ -31,7 +46,11 @@ async function walkDir(dir: string): Promise<string[]> {
 export async function resolveFiles(
   inputs: string[],
   warn: (message: string) => void,
+  options: { outputDir?: string; verbose?: (message: string) => void } = {},
 ): Promise<ResolvedFile[]> {
+  const skipRealDir = options.outputDir
+    ? await realpath(options.outputDir).catch(() => undefined)
+    : undefined;
   const files = new Map<string, ResolvedFile>();
   const add = (filePath: string, relativePath: string) => {
     if (!files.has(filePath)) files.set(filePath, { filePath, relativePath });
@@ -47,7 +66,9 @@ export async function resolveFiles(
     }
 
     if (info.isDirectory()) {
-      for (const f of await walkDir(absPath)) add(f, relative(absPath, f));
+      const realInput = await realpath(absPath);
+      const walked = await walkDir(absPath, realInput, { skipRealDir, verbose: options.verbose });
+      for (const f of walked) add(f, relative(absPath, f));
     } else if (info.isFile()) {
       if (isSupportedImage(absPath)) {
         add(absPath, basename(absPath));
