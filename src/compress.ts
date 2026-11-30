@@ -196,21 +196,21 @@ async function compressFile(
   const inputStats = await stat(filePath);
   const input = { size: inputStats.size, type: mimeForFile(filePath) };
 
-  if (options.dryRun) {
-    ui.verbose(`[dry-run] ${relativePath} (${formatBytes(input.size)})`);
-    return { input, output: NO_OUTPUT, path: filePath, outputPath: job.outputPath, relativePath };
-  }
-
   // Whatever would only fail the write, after the upload was paid for, fails now: a
   // subfolder that can't be made, a result that would replace another file, or one
-  // that can't be written.
-  if (target.kind === "dir")
+  // that can't be written. A dry run makes the same checks, but creates nothing.
+  if (target.kind === "dir" && !options.dryRun)
     await mkdir(dirname(resolveOutputPath(file, target)), { recursive: true });
   let destination: "in-place" | "new" | undefined;
   if (target.kind !== "s3") {
     if (job.outputPath !== null) destination = await checkDestination(job.outputPath, inputStats);
     // --convert=best: the file name is unknown, but its folder isn't.
     else await checkFolderWritable(dirname(resolveOutputPath(file, target)));
+  }
+
+  if (options.dryRun) {
+    ui.verbose(`[dry-run] ${relativePath} (${formatBytes(input.size)})`);
+    return { input, output: NO_OUTPUT, path: filePath, outputPath: job.outputPath, relativePath };
   }
 
   const t0 = performance.now();

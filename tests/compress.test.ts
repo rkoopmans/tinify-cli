@@ -4,6 +4,7 @@ import {
   existsSync,
   linkSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   statSync,
   writeFileSync,
@@ -389,6 +390,71 @@ describe("dry run", () => {
 
     const best = await compressFiles([file], opts({ dryRun: true, convert: "best" }));
     expect(best.results[0]!.outputPath).toBeNull();
+  });
+
+  test("reports a result that already exists, and creates nothing", async () => {
+    const out = join(dir, "out");
+    mkdirSync(out);
+    writeFileSync(join(out, "photo.png"), "taken");
+
+    const { results, failures } = await compressFiles(
+      [imageFile(dir, "photo.png")],
+      opts({ dryRun: true, output: out }),
+    );
+
+    expect(results).toEqual([]);
+    expect(failures).toEqual([
+      {
+        path: "photo.png",
+        message: `${join(out, "photo.png")} already exists; refusing to overwrite it`,
+      },
+    ]);
+    expect(readdirSync(out)).toEqual(["photo.png"]);
+    expect(t.default.fromFile).not.toHaveBeenCalled();
+  });
+
+  test.skipIf(root)("reports a folder that won't take results", async () => {
+    const locked = join(dir, "locked");
+    const photo = imageFile(locked, "photo.png");
+    chmodSync(locked, 0o555);
+    try {
+      const { results, failures } = await compressFiles(
+        [photo],
+        opts({ dryRun: true, convert: "webp" }),
+      );
+
+      expect(results).toEqual([]);
+      expect(failures.map((f) => f.path)).toEqual(["photo.png"]);
+    } finally {
+      chmodSync(locked, 0o755);
+    }
+  });
+
+  test.skipIf(root)("reports a write-protected input", async () => {
+    const photo = imageFile(dir, "photo.png");
+    chmodSync(photo.filePath, 0o444);
+
+    const { results, failures } = await compressFiles([photo], opts({ dryRun: true }));
+
+    expect(results).toEqual([]);
+    expect(failures[0]!.message).toContain("is not writable (EACCES)");
+  });
+
+  test("reports a subfolder blocked by a file", async () => {
+    const input = join(dir, "in");
+    const blocked = imageFile(input, "sub/a.png");
+    const out = join(dir, "out");
+    mkdirSync(out);
+    writeFileSync(join(out, "sub"), "a file where a folder should go");
+
+    const { results, failures } = await compressFiles(
+      [blocked],
+      opts({ dryRun: true, output: out }),
+    );
+
+    expect(results).toEqual([]);
+    expect(failures.map((f) => f.path)).toEqual(["sub/a.png"]);
+    expect(failures[0]!.message).toContain("ENOTDIR");
   });
 });
 
