@@ -30,7 +30,8 @@ function exec(cmd: string[], cwd: string): void {
 /**
  * Runs `make build npm` in the repo (into its git-ignored dist/: `npm pack` packs the
  * dist/tinify.mjs that package.json names), then installs the packed tarball into a
- * temp prefix, as `npm install -g @tinify/cli` would. Needs make, node and npm.
+ * temp prefix, as `npm install -g @tinify/cli` would. Needs make, node and npm, and the
+ * npm registry: npm installs the package's dependencies from it, as it does for users.
  */
 export function buildCli(): BuiltCli {
   for (const tool of ["make", "node", "npm"]) {
@@ -39,20 +40,7 @@ export function buildCli(): BuiltCli {
   exec(["make", "build", "npm"], ROOT);
   const dir = mkdtempSync(join(tmpdir(), "tinify-cli-install-"));
   const tarball = join(ROOT, "dist", "npm", `tinify-cli-${pkg.version}.tgz`);
-  exec(
-    [
-      "npm",
-      "install",
-      "--global",
-      "--prefix",
-      dir,
-      "--offline",
-      "--no-audit",
-      "--no-fund",
-      tarball,
-    ],
-    dir,
-  );
+  exec(["npm", "install", "--global", "--prefix", dir, "--no-audit", "--no-fund", tarball], dir);
   return { bunBinary: join(ROOT, "dist", "tinify"), nodeBin: join(dir, "bin", "tinify"), dir };
 }
 
