@@ -77,6 +77,23 @@ describe("resolveFiles", () => {
     expect(files).toHaveLength(2);
     expect(files.find((f) => f.filePath === inner)?.relativePath).toBe(join("sub", "inner.png"));
   });
+
+  test("a folder and a symlink to it list each image once, as first reached", async () => {
+    const a = touchFile(dir, "photos/a.png");
+    symlinkSync(join(dir, "photos"), join(dir, "photos-link"));
+
+    const files = await resolveFiles([join(dir, "photos"), join(dir, "photos-link")], warn);
+    expect(files).toEqual([{ filePath: a, relativePath: "a.png" }]);
+  });
+
+  test("an image and a symlink to it in one folder are listed once", async () => {
+    const a = touchFile(dir, "photos/a.png");
+    symlinkSync(a, join(dir, "photos", "b.png"));
+
+    expect(await resolveFiles([join(dir, "photos")], warn)).toHaveLength(1);
+    expect(await resolveFiles([join(dir, "photos", "b.png"), a], warn)).toHaveLength(1);
+  });
+
   describe("the --output folder inside an input folder", () => {
     test("is skipped", async () => {
       touchFile(dir, "photos/a.png");
