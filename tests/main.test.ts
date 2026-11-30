@@ -234,6 +234,24 @@ function compressing(during: (options: CompressOptions) => void) {
   });
 }
 
+/**
+ * Deps whose compressFiles runs `during`, then finishes through the UI it was given,
+ * where `finishing` runs with the stop signal that finish received.
+ */
+function finishingDeps(during: () => void, finishing: (stop: AbortSignal) => void) {
+  const ui = mockUI();
+  ui.finish = mock(async (_summary, _options, stop?: AbortSignal) => finishing(stop!));
+  const summary = { results: [], failures: [] };
+  return makeDeps({
+    createUI: mock(() => ui),
+    compressFiles: mock(async (_files: ResolvedFile[], options: CompressOptions) => {
+      during();
+      await options.ui.finish(summary, options);
+      return summary;
+    }),
+  });
+}
+
 describe("stopping", () => {
   test.each([
     ["SIGINT", 130],
@@ -272,6 +290,36 @@ describe("stopping", () => {
       }),
     });
     expect(await run(argv("a.png"), deps)).toBe(143);
+  });
+
+  test("a stop while the final output is written gives it up, and run() returns its code", async () => {
+    let listening: number[] = [];
+    const deps = finishingDeps(
+      () => {},
+      (stop) => {
+        listening = listenerCounts();
+        expect(stop.aborted).toBe(false);
+        process.emit("SIGTERM", "SIGTERM");
+        expect(stop.aborted).toBe(true);
+      },
+    );
+    const before = listenerCounts();
+
+    expect(await run(argv("a.png"), deps)).toBe(143);
+    expect(listening).toEqual(before.map((n) => n + 1)); // still listening while it writes
+  });
+
+  test("a stop during the run doesn't give up the output; another one while it's written does", async () => {
+    const deps = finishingDeps(
+      () => process.emit("SIGINT", "SIGINT"),
+      (stop) => {
+        expect(stop.aborted).toBe(false);
+        process.emit("SIGTERM", "SIGTERM");
+        expect(stop.aborted).toBe(true);
+      },
+    );
+    // The first signal decides how tinify ends.
+    expect(await run(argv("a.png"), deps)).toBe(130);
   });
 
   test("no listeners while resolving files; none left after the run, even when it throws", async () => {

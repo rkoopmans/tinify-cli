@@ -4,7 +4,7 @@ import * as clack from "@clack/prompts";
 
 import { formatBytes } from "./bytes";
 import type { CompressOptions, CompressResult, CompressSummary } from "./compress";
-import { writeAllSync } from "./write-file";
+import { writeAll } from "./write-file";
 
 type SummaryOptions = Pick<CompressOptions, "dryRun" | "output" | "convert" | "resize">;
 type LineOptions = Pick<CompressOptions, "dryRun" | "output">;
@@ -13,7 +13,11 @@ export interface UI {
   start(fileCount: number): void;
   onFileComplete(result: CompressResult): void;
   onFileError(filePath: string, error: Error): void;
-  finish(summary: CompressSummary, options: SummaryOptions): void;
+  /**
+   * Shows the summary, written whole before it resolves, unless `stop` is aborted
+   * meanwhile: tinify is being stopped, so what isn't written yet is given up.
+   */
+  finish(summary: CompressSummary, options: SummaryOptions, stop?: AbortSignal): Promise<void>;
   error(message: string): void;
   verbose(message: string): void;
 }
@@ -84,18 +88,18 @@ function createJsonUI(isVerbose: boolean): UI {
     start() {},
     onFileComplete() {},
     onFileError() {},
-    finish({ results, failures, stopped }, options) {
+    async finish({ results, failures, stopped }, options, stop) {
       if (stopped) console.error(stopMessage(stopped));
       // One shape always: scripts pipe to `.results[]` without caring whether a
       // file failed, --verbose was passed, or this was a dry run. Written whole before
-      // finish returns: main exits right after.
+      // finish resolves: main exits right after.
       const json = JSON.stringify({
         ...(options.dryRun ? { dryRun: true } : {}),
         results,
         ...(isVerbose && log.length > 0 ? { log } : {}),
         ...(failures.length > 0 ? { failures } : {}),
       });
-      writeAllSync(1, `${json}\n`);
+      await writeAll(1, `${json}\n`, stop);
     },
     error(message) {
       console.error(message);
@@ -160,7 +164,7 @@ function createTuiUI(showProgress: boolean, isVerbose: boolean): UI {
       bar?.advance(1, filePath);
       clack.log.error(`tinify: ${filePath}: ${err.message}`);
     },
-    finish({ results, failures, stopped }, options) {
+    async finish({ results, failures, stopped }, options) {
       if (bar) {
         bar.stop();
         bar = null;

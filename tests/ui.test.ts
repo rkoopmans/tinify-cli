@@ -180,12 +180,12 @@ describe("isTTY", () => {
 
 describe("JSON mode", () => {
   let consoleSpy: ReturnType<typeof silenceConsole>;
-  let stdout: ReturnType<typeof spyOn<typeof writeFile, "writeAllSync">>;
+  let stdout: ReturnType<typeof spyOn<typeof writeFile, "writeAll">>;
   const failure: FileFailure = { path: "bad.png", message: "boom" };
 
   beforeEach(() => {
     consoleSpy = silenceConsole();
-    stdout = spyOn(writeFile, "writeAllSync").mockImplementation(() => {});
+    stdout = spyOn(writeFile, "writeAll").mockImplementation(async () => {});
   });
   afterEach(() => {
     consoleSpy.restore();
@@ -211,58 +211,58 @@ describe("JSON mode", () => {
     expect(consoleSpy.log).not.toHaveBeenCalled();
   });
 
-  test("finish prints {results} — no failures key when nothing failed", () => {
+  test("finish prints {results} — no failures key when nothing failed", async () => {
     const r = makeResult();
-    createUI("json", { progress: true }).finish(
+    await createUI("json", { progress: true }).finish(
       { results: [r], failures: [] },
       { output: inPlace },
     );
     expect(printed()).toEqual({ results: [r] });
   });
 
-  test("dry run adds dryRun: true", () => {
+  test("dry run adds dryRun: true", async () => {
     const r = makeResult();
-    createUI("json", { progress: true }).finish(
+    await createUI("json", { progress: true }).finish(
       { results: [r], failures: [] },
       { dryRun: true, output: inPlace },
     );
     expect(printed()).toEqual({ dryRun: true, results: [r] });
   });
 
-  test("failures (including files never processed) are printed as given", () => {
+  test("failures (including files never processed) are printed as given", async () => {
     const skipped = { path: "c.png", message: "not processed: stopped" };
-    createUI("json", { progress: true }).finish(
+    await createUI("json", { progress: true }).finish(
       { results: [], failures: [failure, skipped] },
       { output: inPlace },
     );
     expect(printed()).toEqual({ results: [], failures: [failure, skipped] });
   });
 
-  test("--verbose adds the log, only when there is one", () => {
+  test("--verbose adds the log, only when there is one", async () => {
     const ui = createUI("json", { progress: true, verbose: true });
     ui.verbose("uploading foo");
     ui.verbose("done");
-    ui.finish({ results: [], failures: [] }, { output: inPlace });
+    await ui.finish({ results: [], failures: [] }, { output: inPlace });
     expect(printed().log).toEqual(["uploading foo", "done"]);
 
     stdout.mockClear();
-    createUI("json", { progress: true, verbose: true }).finish(
+    await createUI("json", { progress: true, verbose: true }).finish(
       { results: [], failures: [] },
       { output: inPlace },
     );
     expect(printed()).not.toHaveProperty("log");
   });
 
-  test("without --verbose, verbose messages are dropped", () => {
+  test("without --verbose, verbose messages are dropped", async () => {
     const ui = createUI("json", { progress: true });
     ui.verbose("should not appear");
-    ui.finish({ results: [], failures: [] }, { output: inPlace });
+    await ui.finish({ results: [], failures: [] }, { output: inPlace });
     expect(printed()).not.toHaveProperty("log");
   });
 
-  test("JSON finish: the stop message goes to stderr, the JSON is unchanged", () => {
+  test("JSON finish: the stop message goes to stderr, the JSON is unchanged", async () => {
     const skipped = { path: "c.png", message: "not processed: interrupted" };
-    createUI("json", { progress: true }).finish(
+    await createUI("json", { progress: true }).finish(
       { results: [], failures: [skipped], stopped: { reason: "interrupted", notProcessed: 1 } },
       { output: inPlace },
     );
@@ -273,6 +273,16 @@ describe("JSON mode", () => {
       stdout.mock.invocationCallOrder[0]!,
     );
     expect(printed()).toEqual({ results: [], failures: [skipped] });
+  });
+
+  test("finish hands its stop signal to the writer", async () => {
+    const stop = new AbortController().signal;
+    await createUI("json", { progress: true }).finish(
+      { results: [], failures: [] },
+      { output: inPlace },
+      stop,
+    );
+    expect(stdout.mock.calls[0]![2]).toBe(stop);
   });
 
   test("error writes to stderr", () => {

@@ -139,7 +139,7 @@ export function mockUI(): UI {
     start: mock(() => {}),
     onFileComplete: mock(() => {}),
     onFileError: mock(() => {}),
-    finish: mock(() => {}),
+    finish: mock(async () => {}),
     error: mock(() => {}),
     verbose: mock(() => {}),
   };

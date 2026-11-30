@@ -437,7 +437,7 @@ export async function compressFiles(
   const left = unsettled.length + skipped.length;
   const summary: CompressSummary = { results: byIndex(done), failures: byIndex(failed) };
   if (left > 0) summary.stopped = { reason, notProcessed: left };
-  ui.finish(summary, options);
+  await ui.finish(summary, options);
   return summary;
 }
 

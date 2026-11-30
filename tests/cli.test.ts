@@ -1,14 +1,23 @@
 /**
  * Integration tests: the built CLI run as a separate process. The npm package (on Node)
- * gets the full set; the Bun binary only has to show that it runs. Nothing here calls
- * the Tinify API: live.e2e.ts does that.
+ * gets the full set; the Bun binary has to show that it runs, and gets the tests of what
+ * depends on the runtime: piped output and signals. Nothing here calls the Tinify API:
+ * live.e2e.ts does that.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import pkg from "../package.json";
-import { type BuiltCli, buildCli, runCli, runCliPiped } from "./cli-harness";
+import {
+  type BuiltCli,
+  buildCli,
+  endsWithin,
+  runCli,
+  runCliPiped,
+  startCliPiped,
+  until,
+} from "./cli-harness";
 import { cleanDir, tempDir, touchFile } from "./helpers";
 
 let built: BuiltCli | undefined;
@@ -71,6 +80,39 @@ describe("piped JSON output", () => {
       expect(JSON.parse(stdout).results).toHaveLength(count);
       expect(Buffer.byteLength(stdout)).toBeGreaterThan(64 * 1024);
     },
+  );
+});
+
+describe("stopping while the JSON is written", () => {
+  test.each(["bunBinary", "nodeBin"] as const)(
+    "%s: a stop while the reader has stopped reading ends tinify at once, by that signal",
+    async (bin) => {
+      const images = join(work, "images");
+      for (let i = 0; i < 2000; i++) touchFile(images, `img${i}.png`);
+      // Takes the first byte, then stops reading, as `tinify … | less` left on its first
+      // page: the rest of the JSON can't fit in the pipe.
+      const started = join(work, "started");
+      const reader =
+        "exec sh -c 'echo $$ > reader.pid; dd bs=1 count=1 of=started 2>/dev/null; exec sleep 60'" +
+        " > /dev/null 2>&1";
+      const proc = startCliPiped(built![bin], [images, "--dry-run"], { cwd: work, home }, reader);
+      try {
+        await until(() => existsSync(started) && statSync(started).size === 1, 20_000, "the JSON");
+        proc.kill("SIGTERM");
+
+        expect(await endsWithin(proc, 5_000)).toBe(true);
+        expect(proc.signalCode).toBe("SIGTERM");
+      } finally {
+        if (proc.exitCode === null && proc.signalCode === null) proc.kill("SIGKILL");
+        const readerPid = Number(readFileSync(join(work, "reader.pid"), "utf-8"));
+        try {
+          process.kill(readerPid, "SIGKILL");
+        } catch {
+          // Already gone.
+        }
+      }
+    },
+    40_000,
   );
 });
 

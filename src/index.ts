@@ -12,7 +12,7 @@ import { CONVERT_FORMATS, CONVERT_HELP, isConvertFormat } from "./formats";
 import { parseOutputTarget } from "./output";
 import { register } from "./register";
 import { buildResizeOptions, RESIZE_HELP } from "./resize";
-import { createUI, isTTY } from "./ui";
+import { createUI, isTTY, type UI } from "./ui";
 
 const HELP = `tinify — Compress images using the Tinify API
 
@@ -177,15 +177,24 @@ const STOP_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 
 /**
  * Until `remove()`, SIGINT, SIGTERM and SIGHUP abort `controller` instead of ending
- * the process. Signals after the first are ignored while the writes in progress finish.
+ * the process. Signals after the first are ignored while the writes in progress finish,
+ * but any of them gives up on the final output (see `writing`).
  */
 export function listenForStops(controller: AbortController): {
+  /** The first stop signal received: it decides how tinify ends. */
   signal(): NodeJS.Signals | undefined;
+  /**
+   * Runs `write`, which writes the final output, with a signal that a stop arriving
+   * meanwhile aborts: a reader that stopped reading can't keep tinify from ending.
+   */
+  writing(write: (stop: AbortSignal) => Promise<void>): Promise<void>;
   remove(): void;
 } {
   let received: NodeJS.Signals | undefined;
+  let output: AbortController | undefined;
   const listeners = STOP_SIGNALS.map((signal) => {
     const listener = () => {
+      output?.abort();
       if (received) return;
       received = signal;
       controller.abort();
@@ -195,6 +204,14 @@ export function listenForStops(controller: AbortController): {
   });
   return {
     signal: () => received,
+    async writing(write) {
+      output = new AbortController();
+      try {
+        await write(output.signal);
+      } finally {
+        output = undefined;
+      }
+    },
     remove() {
       for (const [signal, listener] of listeners) process.removeListener(signal, listener);
     },
@@ -249,11 +266,19 @@ export async function run(argv: string[], deps: Deps = defaultDeps): Promise<num
   }
 
   // Only while compressing: before, nothing is written that a stop would have to wait for.
+  // Still listening while the summary is written: a stop then gives up on it, and tinify
+  // ends by that signal, even if whoever reads the JSON stopped reading.
   const controller = new AbortController();
   const stops = listenForStops(controller);
+  const finish: UI["finish"] = (summary, opts) =>
+    stops.writing((stop) => ui.finish(summary, opts, stop));
   let summary: CompressSummary;
   try {
-    summary = await deps.compressFiles(files, { ...options, ui, signal: controller.signal });
+    summary = await deps.compressFiles(files, {
+      ...options,
+      ui: { ...ui, finish },
+      signal: controller.signal,
+    });
   } finally {
     stops.remove();
   }

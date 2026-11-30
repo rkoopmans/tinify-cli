@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { constants, writeSync } from "node:fs";
 import { access, chmod, lstat, mkdir, open, realpath, rename, rm, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 
 import { FolderNotWritableError, OutputExistsError, PartialWriteError } from "./errors";
 
@@ -129,26 +130,26 @@ export async function writeFileAtomic(
   }
 }
 
-/** Waited on, never woken: a way to sleep without leaving the thread. */
-const PAUSE = new Int32Array(new SharedArrayBuffer(4));
-
 /**
- * Writes all of `text` to `fd` before returning, so nothing is left to lose when the
+ * Writes all of `text` to `fd` before resolving, so nothing is left to lose when the
  * process exits or kills itself right after. console.log can't promise that: piped, Bun
- * drops what didn't fit in the pipe. stdout may be a non-blocking pipe, which refuses a
- * write while full (EAGAIN): this waits a moment for the reader and tries again. Any
- * other error (a closed terminal, a reader that went away) stops writing, as console.log
- * does: the output is lost either way.
+ * drops what didn't fit in the pipe. Each write is synchronous; stdout may be a
+ * non-blocking pipe, which refuses a write while full (EAGAIN): then this waits a
+ * moment for the reader, on a timer so that signal listeners can run meanwhile, and
+ * tries again, until `stop` is aborted: then it gives up, leaving the rest unwritten.
+ * Any other error (a closed terminal, a reader that went away) stops writing, as
+ * console.log does: the output is lost either way.
  */
-export function writeAllSync(fd: number, text: string): void {
+export async function writeAll(fd: number, text: string, stop?: AbortSignal): Promise<void> {
   const data = Buffer.from(text);
   let written = 0;
   while (written < data.length) {
+    if (stop?.aborted) return;
     try {
       written += writeSync(fd, data, written);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "EAGAIN") return;
-      Atomics.wait(PAUSE, 0, 0, 1);
+      await sleep(1);
     }
   }
 }

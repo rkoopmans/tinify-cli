@@ -103,6 +103,40 @@ export function startCli(
   });
 }
 
+/**
+ * Like startCli, but the CLI's stdout is a real pipe into `reader`, a shell command, as
+ * in `tinify … | jq`; what `reader` prints is the process's stdout. The process is the
+ * CLI itself (bash execs it), so its pid and signalCode are the CLI's. Needs bash.
+ */
+export function startCliPiped(
+  bin: string,
+  args: string[],
+  { cwd, home, env = {} }: CliOptions,
+  reader = "cat",
+): Bun.Subprocess<"ignore", "pipe", "pipe"> {
+  return Bun.spawn(["bash", "-c", `exec "$@" > >(${reader})`, "bash", bin, ...args], {
+    cwd,
+    env: { PATH: process.env.PATH ?? "", HOME: home, ...env },
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+}
+
+/** Resolves once `condition()` holds, checking every 10 ms; rejects after `ms`. */
+export async function until(condition: () => boolean, ms: number, what: string): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (!condition()) {
+    if (Date.now() > deadline) throw new Error(`timed out after ${ms} ms waiting for ${what}`);
+    await Bun.sleep(10);
+  }
+}
+
+/** Whether `proc` ends within `ms`. */
+export function endsWithin(proc: Bun.Subprocess, ms: number): Promise<boolean> {
+  return Promise.race([proc.exited.then(() => true), Bun.sleep(ms).then(() => false)]);
+}
+
 function crc32(data: Uint8Array): number {
   let crc = ~0;
   for (const byte of data) {

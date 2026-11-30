@@ -18,7 +18,7 @@ import { join } from "node:path";
 import { FolderNotWritableError, PartialWriteError } from "../src/errors";
 import {
   checkFolderWritable,
-  writeAllSync,
+  writeAll,
   writeFileAtomic,
   writeInPlace,
   writeNew,
@@ -400,35 +400,75 @@ describe("writeFileAtomic syncing", () => {
 const eagain = () =>
   Object.assign(new Error("EAGAIN: resource temporarily unavailable"), { code: "EAGAIN" });
 
-describe("writeAllSync", () => {
-  test("writes every byte before returning, through short writes and a full pipe (EAGAIN)", () => {
-    const written: Buffer[] = [];
+/**
+ * Stands in for writeSync to a pipe that takes `chunk` bytes per write and is full
+ * (EAGAIN) while `full()` says so; the bytes it took are in `written`.
+ */
+function fakePipe(full: () => boolean, chunk = 3) {
+  const written: Buffer[] = [];
+  const write = spyOn(fs, "writeSync").mockImplementation(((
+    fd: number,
+    data: Uint8Array,
+    offset: number,
+  ) => {
+    expect(fd).toBe(1);
+    if (full()) throw eagain();
+    const taken = data.subarray(offset, offset + chunk);
+    written.push(Buffer.from(taken));
+    return taken.length;
+  }) as typeof fs.writeSync);
+  return { write, text: () => Buffer.concat(written).toString() };
+}
+
+describe("writeAll", () => {
+  test("writes every byte before resolving, through short writes and a full pipe (EAGAIN)", async () => {
     let calls = 0;
-    const write = spyOn(fs, "writeSync").mockImplementation(((
-      fd: number,
-      data: Uint8Array,
-      offset: number,
-    ) => {
-      expect(fd).toBe(1);
-      if (++calls % 2 === 0) throw eagain(); // the reader hasn't caught up yet
-      const chunk = data.subarray(offset, offset + 3); // the pipe takes 3 bytes
-      written.push(Buffer.from(chunk));
-      return chunk.length;
-    }) as typeof fs.writeSync);
+    const pipe = fakePipe(() => ++calls % 2 === 0); // every other write: not caught up yet
     try {
-      writeAllSync(1, "héllo wörld\n");
+      await writeAll(1, "héllo wörld\n");
     } finally {
-      write.mockRestore();
+      pipe.write.mockRestore();
     }
-    expect(Buffer.concat(written).toString()).toBe("héllo wörld\n");
+    expect(pipe.text()).toBe("héllo wörld\n");
   });
 
-  test("any other error stops writing, as console.log does: the output is lost either way", () => {
+  test("a full pipe doesn't block: signal listeners can run while it waits", async () => {
+    let listenerRan = false;
+    setTimeout(() => (listenerRan = true), 0); // a signal listener, waiting for its turn
+    let calls = 0;
+    // Full until the listener has run. A writer that never lets it run gets through
+    // after 100 tries, so the test fails instead of hanging.
+    const pipe = fakePipe(() => !listenerRan && ++calls < 100, 1000);
+    try {
+      await writeAll(1, "results\n");
+    } finally {
+      pipe.write.mockRestore();
+    }
+    expect(pipe.text()).toBe("results\n");
+    expect(calls).toBeLessThan(100);
+  });
+
+  test("gives up, leaving the rest unwritten, once `stop` is aborted while the pipe is full", async () => {
+    const stop = new AbortController();
+    setTimeout(() => stop.abort(), 5);
+    let calls = 0;
+    // Takes 3 bytes, then stays full. A writer that ignores `stop` gets through after
+    // 200 tries, so the test fails instead of hanging.
+    const pipe = fakePipe(() => ++calls > 1 && calls < 200);
+    try {
+      await writeAll(1, "results\n", stop.signal);
+    } finally {
+      pipe.write.mockRestore();
+    }
+    expect(pipe.text()).toBe("res");
+  });
+
+  test("any other error stops writing, as console.log does: the output is lost either way", async () => {
     const write = spyOn(fs, "writeSync").mockImplementation(() => {
       throw Object.assign(new Error("EPIPE: broken pipe"), { code: "EPIPE" });
     });
     try {
-      expect(() => writeAllSync(1, "lost\n")).not.toThrow();
+      await expect(writeAll(1, "lost\n")).resolves.toBeUndefined();
       expect(write).toHaveBeenCalledTimes(1);
     } finally {
       write.mockRestore();
