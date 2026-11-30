@@ -35,6 +35,12 @@ describe("getApiKey", () => {
     expect(await getApiKey(dir)).toBe("file-key-456");
   });
 
+  test("reads a config file saved with a UTF-8 BOM and CRLF line ends, as Notepad saves it", async () => {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(configFile(dir), '﻿{\r\n  "api_key": "notepad-key"\r\n}\r\n');
+    expect(await getApiKey(dir)).toBe("notepad-key");
+  });
+
   test("prefers the env var over the config file", async () => {
     process.env.TINIFY_API_KEY = "env-key";
     writeConfig({ api_key: "file-key" });
