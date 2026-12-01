@@ -700,13 +700,16 @@ describe("TUI mode", () => {
 
   test("error → clack.log.error; verbose → stderr only with --verbose", () => {
     const errSpy = spyOn(console, "error").mockImplementation(() => {});
-    createUI("tui", { progress: true }).error("bad thing");
-    expect(clackMock.log.error).toHaveBeenCalledWith("bad thing");
+    try {
+      createUI("tui", { progress: true }).error("bad thing");
+      expect(clackMock.log.error).toHaveBeenCalledWith("bad thing");
 
-    createUI("tui", { progress: true }).verbose("quiet");
-    createUI("tui", { progress: true, verbose: true }).verbose("loud");
-    expect(errSpy.mock.calls).toEqual([["loud"]]);
-    errSpy.mockRestore();
+      createUI("tui", { progress: true }).verbose("quiet");
+      createUI("tui", { progress: true, verbose: true }).verbose("loud");
+      expect(errSpy.mock.calls).toEqual([["loud"]]);
+    } finally {
+      errSpy.mockRestore();
+    }
   });
 });
 
