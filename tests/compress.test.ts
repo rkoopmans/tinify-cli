@@ -1266,6 +1266,27 @@ describe("the record", () => {
     ]);
   });
 
+  test("--convert=best with --recompress: the record still tells the result apart", async () => {
+    t.result.mediaType.mockImplementation(async () => "image/webp");
+    const png = imageFile(dir, "photo.png", 5000);
+    await compressFiles([png], opts({ convert: "best", record: await record() }));
+    const webp = { filePath: join(dir, "photo.webp"), relativePath: "photo.webp" };
+    const second = await compressFiles(
+      [png, webp],
+      opts({ convert: "best", recompress: true, record: await record() }),
+    );
+    expect(t.default.fromFile).toHaveBeenCalledTimes(1);
+    expect(second.skipped).toEqual([
+      { path: png.filePath, outputPath: webp.filePath, reason: "result-exists" },
+      {
+        path: webp.filePath,
+        outputPath: webp.filePath,
+        reason: "result-of-input",
+        of: png.filePath,
+      },
+    ]);
+  });
+
   test("--convert to another format doesn't consult the record", async () => {
     const photo = imageFile(dir, "photo.png", 5000);
     await compressFiles([photo], opts({ record: await record() }));

@@ -347,8 +347,10 @@ async function compressFile(
     await mkdir(dirname(resolveOutputPath(file, target)), { recursive: true });
   const { record } = options;
   const query = recordQuery(file, options);
+  // Whether the record knows the image at `path` as a --convert=best result. Not
+  // --recompress's concern: it redoes recorded images, but existing results still skip.
   const isBestResult = async (path: string) =>
-    query?.convert === "best" && !!record?.has(sha256(await readFile(path)), query);
+    !!record?.has(sha256(await readFile(path)), { convert: "best", resize: options.resize });
   let destination: "in-place" | "new" | undefined;
   // An image the record knows: skipped, once `copy` is written to its destination when
   // that isn't the input itself.
