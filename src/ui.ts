@@ -248,7 +248,7 @@ function createTuiUI(showProgress: boolean, isVerbose: boolean): UI {
       clack.log.error(message);
     },
     warn(message) {
-      clack.log.warn(message);
+      hold("warn", message);
     },
     verbose(message) {
       if (isVerbose) console.error(message);

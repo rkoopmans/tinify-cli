@@ -638,12 +638,16 @@ describe("TUI mode", () => {
   test("held errors and warnings print in the order they came", async () => {
     const ui = createUI("tui", { progress: true });
     ui.start(2);
-    ui.warn("first");
     ui.onFileError("bad.png", new Error("boom"));
+    ui.warn("careful");
+    expect(clackMock.log.warn).not.toHaveBeenCalled();
+    expect(clackMock.log.error).not.toHaveBeenCalled();
     await ui.finish({ results: [], failures: [failureOf("bad.png")] }, { output: inPlace });
-    expect(clackMock.log.warn.mock.invocationCallOrder[0]).toBeLessThan(
-      clackMock.log.error.mock.invocationCallOrder[0]!,
-    );
+    const [stopped] = bar.stop.mock.invocationCallOrder;
+    const [errored] = clackMock.log.error.mock.invocationCallOrder;
+    const [warned] = clackMock.log.warn.mock.invocationCallOrder;
+    expect(stopped).toBeLessThan(errored!);
+    expect(errored).toBeLessThan(warned!);
   });
 
   test("finish counts skips per reason, after the compressed line", async () => {
@@ -652,9 +656,10 @@ describe("TUI mode", () => {
       skipOf(here("b.png"), "already-compressed"),
       skipOf(here("c.png"), "result-exists"),
       skipOf(here("d.png"), "result-of-input", { of: here("x.png") }),
+      skipOf(here("e.png"), "ambiguous", { of: here("e.webp") }),
     ];
     await createUI("tui", { progress: false }).finish(
-      { results: [makeResult()], failures: [], skipped },
+      { results: [makeResult()], failures: [failureOf("f.png")], skipped },
       { output: inPlace },
     );
     const success = clackMock.log.success.mock.invocationCallOrder[0]!;
@@ -665,7 +670,11 @@ describe("TUI mode", () => {
       ["2 skipped: already compressed (--recompress to redo)"],
       ["1 skipped: result already exists (delete it to redo)"],
       ["1 skipped: the result of another image"],
+      ["1 skipped: ambiguous (see the warnings above)"],
     ]);
+    const failed = clackMock.log.warn.mock.invocationCallOrder.at(-1)!;
+    expect(clackMock.log.warn).toHaveBeenLastCalledWith("1 file failed");
+    expect(Math.max(...clackMock.log.info.mock.invocationCallOrder)).toBeLessThan(failed);
   });
 
   test.each([
