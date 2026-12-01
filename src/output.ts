@@ -45,13 +45,14 @@ function withExtension(name: string, ext: string | undefined): string {
 }
 
 /**
- * The local file a result is written to. `ext` is the converted format's
- * extension; for `--convert=best` it is only known from the API response.
+ * The local file a result is written to, in full like the input's path, also when
+ * --output is relative. `ext` is the converted format's extension; for
+ * `--convert=best` it is only known from the API response.
  */
 export function resolveOutputPath(file: ResolvedFile, target: LocalTarget, ext?: string): string {
   const name = withExtension(basename(file.filePath), ext);
   if (target.kind === "in-place") return join(dirname(file.filePath), name);
-  return join(target.dir, dirname(file.relativePath), name);
+  return resolve(target.dir, dirname(file.relativePath), name);
 }
 
 /** The `bucket/key` path the Tinify store API writes to. */

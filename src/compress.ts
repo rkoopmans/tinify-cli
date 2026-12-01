@@ -61,7 +61,10 @@ export interface CompressResult {
     height: number | null;
   };
   path: string;
-  /** Null only in a dry run with --convert=best, where the API picks the extension. */
+  /**
+   * In full, like `path`, or an s3:// URL. Null only in a dry run with --convert=best,
+   * where the API picks the extension.
+   */
   outputPath: string | null;
   relativePath: string;
   /** Tinify couldn't make the image smaller, so the original was kept as it is. */

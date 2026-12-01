@@ -280,7 +280,7 @@ tinify ./images --output=./out | jq '.results[].output.size'
 
 Force it in a terminal with `--json`.
 
-The shape is always an object with a `results` array. `failures` is present only if something failed, `skipped` only if something was skipped, `log` only with `--verbose`, and `dryRun` only with `--dry-run` — so `.results[]` is safe to pipe unconditionally. A result's or a failure's `path` is the image's full path, so `b.png` in two folders is two different paths.
+The shape is always an object with a `results` array. `failures` is present only if something failed, `skipped` only if something was skipped, `log` only with `--verbose`, and `dryRun` only with `--dry-run` — so `.results[]` is safe to pipe unconditionally. A result's or a failure's `path` is the image's full path, so `b.png` in two folders is two different paths. A result's `outputPath` is a full path too, even with a relative `--output`, or an `s3://` URL.
 
 Each entry of `skipped` has the image's full `path`, an `outputPath` (the existing result, the image itself when compressed in place, or the copy with `--output`; for `result-of-input` and `ambiguous` it is the image's own path), and a `reason`: `already-compressed`, `result-exists`, `result-of-input` or `ambiguous`. The last two also have `of`, the path of the other image. `results` and `skipped` together cover every image that has a file on disk; a skip never changes the exit code.
 

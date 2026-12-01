@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 import {
   CliError,
@@ -59,16 +59,18 @@ describe("resolveOutputPath", () => {
     );
   });
 
-  test("output dir keeps the relative folder structure", () => {
-    expect(resolveOutputPath(photo, { kind: "dir", dir: "out" })).toBe(join("out/sub/photo.png"));
+  test("output dir keeps the relative folder structure, in full", () => {
+    expect(resolveOutputPath(photo, { kind: "dir", dir: "out" })).toBe(
+      resolve("out/sub/photo.png"),
+    );
     expect(resolveOutputPath(photo, { kind: "dir", dir: "out" }, "avif")).toBe(
-      join("out/sub/photo.avif"),
+      resolve("out/sub/photo.avif"),
     );
   });
 
   test("top-level file in an output dir", () => {
     expect(resolveOutputPath(file("/abs/a.png", "a.png"), { kind: "dir", dir: "out" })).toBe(
-      join("out/a.png"),
+      resolve("out/a.png"),
     );
   });
 });

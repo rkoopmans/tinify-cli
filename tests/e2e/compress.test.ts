@@ -14,7 +14,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { isAbsolute, join, sep } from "node:path";
+import { dirname, isAbsolute, join, sep } from "node:path";
 
 import { BUILDS, parseReport } from "./harness";
 import {
@@ -282,6 +282,18 @@ describe.each(BUILDS)("%s", (build) => {
       expect(stderr).toContain("is a file, not a folder");
       expect(uploads()).toBe(0);
       expect(readFileSync(s.path("out"), "utf8")).toBe("keep me");
+    });
+
+    test("a relative --output: outputPath is in full, like path", async () => {
+      const s = e().sandbox();
+      writeImage(s.path("img", "a.png"));
+      const first = parseReport((await s.tinify(["img", "--output=out"])).stdout);
+      // `path` is in full, from the folder tinify ran in as it sees it (on macOS, /private/var).
+      const ranIn = dirname(dirname(first.results[0]?.path ?? ""));
+      const result = join(ranIn, "out", "a.png");
+      expect(first.results.map((r) => r.outputPath)).toEqual([result]);
+      const again = parseReport((await s.tinify(["img", "--output=out"])).stdout);
+      expect(again.skipped?.map((r) => r.outputPath)).toEqual([result]);
     });
 
     test("a different file at a result's path is skipped, not replaced", async () => {
