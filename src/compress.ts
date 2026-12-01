@@ -1,13 +1,19 @@
 import { constants } from "node:fs";
 import { access, lstat, mkdir, readFile, stat } from "node:fs/promises";
-import { dirname } from "node:path";
+import { basename, dirname, extname, join, resolve } from "node:path";
 
 import tinify from "tinify";
 
 import { formatBytes } from "./bytes";
 import { CliError, OutputCollisionError, OutputExistsError, OutputIsInputError } from "./errors";
 import { displayPath, realPath, type ResolvedFile } from "./files";
-import { type ConvertFormat, convertMime, extensionFor, mimeForFile } from "./formats";
+import {
+  type ConvertFormat,
+  convertMime,
+  extensionFor,
+  IMAGE_EXTENSIONS,
+  mimeForFile,
+} from "./formats";
 import {
   isS3Folder,
   OutputClaims,
@@ -194,6 +200,44 @@ async function checkWritable(destination: "in-place" | "new", outputPath: string
   else await checkFolderWritable(dirname(outputPath));
 }
 
+/**
+ * --convert=best names the result after the upload, so an earlier result is any image
+ * of the input's name in another format at the destination. Only all-lowercase and
+ * all-uppercase extensions are probed, and the input's own extension is left out (on a
+ * case-insensitive disk it would find the input itself). The first that exists (lstat:
+ * a dangling symlink counts) decides. When that is also an input, `isBestResult` says
+ * which of the two the record knows as a result; without that, they are ambiguous.
+ */
+async function bestSameName(
+  file: ResolvedFile,
+  checkPath: string,
+  inputs: ReadonlySet<string>,
+  isBestResult: (path: string) => Promise<boolean>,
+): Promise<SkippedFile | undefined> {
+  const path = file.filePath;
+  const folder = dirname(checkPath);
+  const own = extname(checkPath).toLowerCase();
+  const stem = basename(checkPath, extname(checkPath));
+  for (const ext of IMAGE_EXTENSIONS) {
+    if (ext === own) continue;
+    for (const form of [ext, ext.toUpperCase()]) {
+      const candidate = join(folder, stem + form);
+      if (!(await lstat(candidate).catch(ignoreMissing))) continue;
+      const exists: SkippedFile = { path, outputPath: candidate, reason: "result-exists" };
+      if (!inputs.has(resolve(candidate))) return exists;
+      const [candidateIsResult, inputIsResult] = await Promise.all([
+        isBestResult(candidate),
+        isBestResult(path),
+      ]);
+      if (candidateIsResult && !inputIsResult) return exists;
+      if (inputIsResult && !candidateIsResult)
+        return { path, outputPath: path, reason: "result-of-input", of: candidate };
+      return { path, outputPath: path, reason: "ambiguous", of: candidate };
+    }
+  }
+  return undefined;
+}
+
 /** For a `.catch`: a missing path is undefined, any other error is thrown again. */
 function ignoreMissing(err: NodeJS.ErrnoException): undefined {
   if (err.code === "ENOENT") return undefined;
@@ -263,6 +307,7 @@ async function compressFile(
   job: Job,
   options: CompressOptions,
   claims: OutputClaims,
+  inputs: ReadonlySet<string>,
   s3?: S3Credentials,
 ): Promise<{ result: CompressResult } | { skip: SkippedFile }> {
   const { file } = job;
@@ -289,8 +334,17 @@ async function compressFile(
       await checkWritable(found, job.outputPath);
       destination = found;
     }
-    // --convert=best: the file name is unknown, but its folder isn't.
-    else await checkFolderWritable(dirname(resolveOutputPath(file, target)));
+    // --convert=best: the file name is unknown, but its folder isn't, and an earlier
+    // result may be there under any format.
+    else {
+      const checkPath = resolveOutputPath(file, target);
+      if ((await findDestination(checkPath, filePath)) === "exists") {
+        return { skip: { path: filePath, outputPath: checkPath, reason: "result-exists" } };
+      }
+      const earlier = await bestSameName(file, checkPath, inputs, async () => false);
+      if (earlier) return { skip: earlier };
+      await checkFolderWritable(dirname(checkPath));
+    }
   }
 
   // An image still in these checks when the run is interrupted is never uploaded.
@@ -467,6 +521,7 @@ export async function compressFiles(
   for (const f of inputFailures) ui.onFileError(f.path, new Error(f.message));
 
   const claims = new OutputClaims(files);
+  const inputs = new Set(files.map((f) => resolve(f.filePath)));
   const positions = new Map(files.map((file, index) => [file.filePath, index]));
   // Inputs failed or skipped while planning: they get no job.
   const settledEarly = new Set<number>();
@@ -514,7 +569,7 @@ export async function compressFiles(
   // Never rejects: every error is the image's failure.
   const run = async (job: Job) => {
     try {
-      const outcome = await compressFile(job, options, claims, s3);
+      const outcome = await compressFile(job, options, claims, inputs, s3);
       if (finished) return;
       if ("skip" in outcome) {
         skip(job.index, outcome.skip);
@@ -538,8 +593,8 @@ export async function compressFiles(
   // memory would grow with each image.
   let wake: (() => void) | undefined;
   const sleep = () =>
-    new Promise<void>((resolve) => {
-      wake = resolve;
+    new Promise<void>((settle) => {
+      wake = settle;
     });
   const { signal } = options;
   const onAbort = () => wake?.();

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { extensionFor } from "../src/formats";
+import { extensionFor, IMAGE_EXTENSIONS } from "../src/formats";
 
 test.each([
   ["a.png", "image/jpeg", "jpg"],
@@ -15,4 +15,8 @@ test.each([
   ["a.png", "image/gif", undefined],
 ])("extensionFor(%p, %p) → %p", (path, type, ext) => {
   expect(extensionFor(path, type)).toBe(ext);
+});
+
+test("IMAGE_EXTENSIONS lists every known extension in table order", () => {
+  expect(IMAGE_EXTENSIONS).toEqual([".png", ".jpg", ".jpeg", ".webp", ".avif", ".jxl"]);
 });

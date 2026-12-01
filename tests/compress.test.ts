@@ -181,16 +181,59 @@ describe("output collisions", () => {
     expect(failures[0]!.message).toContain("output collision");
   });
 
-  test("--convert=best collisions are caught once the format is known, before writing", async () => {
+  test("pic.avif and pic.jxl under best: both ambiguous, nothing uploaded, nothing logged", async () => {
     const avif = imageFile(dir, "pic.avif");
     const jxl = imageFile(dir, "pic.jxl");
+    const { skipped, failures } = await compressFiles([avif, jxl], opts({ convert: "best" }));
+    expect(t.default.fromFile).not.toHaveBeenCalled();
+    expect(failures).toEqual([]);
+    expect(skipped).toEqual([
+      { path: avif.filePath, outputPath: avif.filePath, reason: "ambiguous", of: jxl.filePath },
+      { path: jxl.filePath, outputPath: jxl.filePath, reason: "ambiguous", of: avif.filePath },
+    ]);
+    expect(ui.verbose).not.toHaveBeenCalledWith(expect.stringContaining("skipping"));
+  });
+
+  test("--convert=best collisions between folders are caught once the format is known", async () => {
+    // a/pic.avif and b/pic.jxl, each named with relativePath "pic.*", into one --output
+    const avif = imageFile(join(dir, "a"), "pic.avif");
+    const jxl = imageFile(join(dir, "b"), "pic.jxl");
     t.result.mediaType.mockImplementation(async () => "image/webp");
-
-    const { results, failures } = await compressFiles([avif, jxl], opts({ convert: "best" }));
-
+    const { results, failures } = await compressFiles(
+      [avif, jxl],
+      opts({ convert: "best", output: join(dir, "out") }),
+    );
     expect(results).toHaveLength(1);
     expect(failures[0]!.message).toContain("output collision");
     expect(t.result.toBuffer).toHaveBeenCalledTimes(1);
+  });
+
+  test("IMG_1.JPG and IMG_1.webp under best, no record: both skipped, none uploaded", async () => {
+    const jpg = imageFile(dir, "IMG_1.JPG");
+    const webp = imageFile(dir, "IMG_1.webp");
+    const { skipped } = await compressFiles([jpg, webp], opts({ convert: "best" }));
+    expect(t.default.fromFile).not.toHaveBeenCalled();
+    expect(skipped?.map((s) => s.path)).toEqual([jpg.filePath, webp.filePath]);
+    // A case-insensitive disk finds IMG_1.JPG under the name IMG_1.jpg, which isn't an
+    // input's name: that side reads result-exists. Either way both are skipped.
+    if (!caseInsensitive) expect(skipped?.map((s) => s.reason)).toEqual(["ambiguous", "ambiguous"]);
+  });
+
+  test("--convert=best with nothing of the same name: uploaded, even with an uppercase extension", async () => {
+    // On a case-insensitive disk, probing PHOTO.jpg would find the input itself.
+    await compressFiles([imageFile(dir, "PHOTO.JPG")], opts({ convert: "best" }));
+    expect(t.default.fromFile).toHaveBeenCalledTimes(1);
+  });
+
+  test("dry run: --convert=best next to an earlier result is reported as a skip", async () => {
+    const photo = imageFile(dir, "photo.png");
+    writeFileSync(join(dir, "photo.webp"), "earlier");
+    const { skipped, results } = await compressFiles(
+      [photo],
+      opts({ convert: "best", dryRun: true }),
+    );
+    expect(results).toEqual([]);
+    expect(skipped?.[0]?.reason).toBe("result-exists");
   });
 });
 
@@ -371,16 +414,29 @@ describe("only the input itself is ever replaced", () => {
     expect(readFileSync(photo.filePath).length).toBe(1000);
   });
 
-  test("--convert=best onto an existing file: refused once the format is known, nothing written", async () => {
+  test("--convert=best next to an earlier result: skipped before the upload", async () => {
     const photo = imageFile(dir, "photo.png");
     writeFileSync(join(dir, "photo.avif"), "keep me");
-    t.result.mediaType.mockImplementation(async () => "image/avif");
-
-    const { failures } = await compressFiles([photo], opts({ convert: "best" }));
-
-    expect(failures[0]!.message).toContain("already exists; refusing to overwrite it");
-    expect(t.result.toBuffer).not.toHaveBeenCalled();
+    const { skipped, failures } = await compressFiles([photo], opts({ convert: "best" }));
+    expect(t.default.fromFile).not.toHaveBeenCalled();
+    expect(failures).toEqual([]);
+    expect(skipped).toEqual([
+      { path: photo.filePath, outputPath: join(dir, "photo.avif"), reason: "result-exists" },
+    ]);
     expect(readFileSync(join(dir, "photo.avif"), "utf-8")).toBe("keep me");
+  });
+
+  test("--convert=best --output: an earlier result of any format there skips the image", async () => {
+    const photo = imageFile(join(dir, "in"), "photo.png");
+    const out = join(dir, "out");
+    mkdirSync(out);
+    writeFileSync(join(out, "photo.webp"), "earlier");
+    const { skipped } = await compressFiles([photo], opts({ convert: "best", output: out }));
+    expect(t.default.fromFile).not.toHaveBeenCalled();
+    expect(skipped?.[0]).toMatchObject({
+      outputPath: join(out, "photo.webp"),
+      reason: "result-exists",
+    });
   });
 });
 

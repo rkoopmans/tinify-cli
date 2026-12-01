@@ -38,6 +38,9 @@ const EXTENSION_MIMES = new Map<string, string>(
   Object.values(FORMATS).flatMap((f) => f.extensions.map((ext) => [ext, f.mime] as const)),
 );
 
+/** Every known extension, lowercase, in table order. */
+export const IMAGE_EXTENSIONS: readonly string[] = [...EXTENSION_MIMES.keys()];
+
 export function isSupportedImage(filePath: string): boolean {
   return EXTENSION_MIMES.has(extname(filePath).toLowerCase());
 }
