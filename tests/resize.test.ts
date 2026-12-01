@@ -1,7 +1,13 @@
 import { describe, expect, test } from "bun:test";
 
 import { CliError } from "../src/errors";
-import { buildResizeOptions, parseResize, RESIZE_HELP, RESIZE_METHOD_NAMES } from "../src/resize";
+import {
+  buildResizeOptions,
+  parseResize,
+  RESIZE_HELP,
+  RESIZE_METHOD_NAMES,
+  type ResizeOptions,
+} from "../src/resize";
 
 describe("parseResize", () => {
   test.each([
@@ -36,13 +42,13 @@ describe("buildResizeOptions", () => {
   });
 
   test.each([
-    ["800x600", "fit"],
-    ["800x600", "cover"],
-    ["800x600", "thumb"],
-    ["800x", "scale"],
-    ["x600", "scale"],
-  ])("%s with --method=%s is accepted", (resize, method) => {
-    expect(buildResizeOptions(resize, method).method).toBe(method as never);
+    ["800x600", "fit", { method: "fit", width: 800, height: 600 }],
+    ["800x600", "cover", { method: "cover", width: 800, height: 600 }],
+    ["800x600", "thumb", { method: "thumb", width: 800, height: 600 }],
+    ["800x", "scale", { method: "scale", width: 800 }],
+    ["x600", "scale", { method: "scale", height: 600 }],
+  ])("%s with --method=%s is accepted", (resize, method, expected) => {
+    expect(buildResizeOptions(resize, method)).toEqual(expected as ResizeOptions);
   });
 
   test.each([
