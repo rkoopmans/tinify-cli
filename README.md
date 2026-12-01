@@ -115,7 +115,7 @@ Closing the terminal stops tinify the same way, even under `nohup`; to keep a lo
 
 On Windows, Ctrl-C and closing the console window stop tinify the same way. Windows has no plain `kill`: `taskkill /F` and `Stop-Process` end tinify at once, as `kill -9` does.
 
-If Tinify can't make an image any smaller, it's left as it is; the compression still counts toward your usage.
+If Tinify can't make an image any smaller, it's left as it is, and it doesn't count toward your usage (the API reference: "unless the file cannot be made any smaller").
 
 ### Several images
 
@@ -130,6 +130,8 @@ tinify ./images
 ```
 
 Subfolders are included. Files that aren't a supported image are skipped. A file named twice, or included by overlapping arguments such as `./images ./images/icons`, is only compressed once. An `--output` folder is never compressed, whether it's inside a folder you name or named itself (as `tinify ./images/* --output=./images/min` does), so a second run doesn't compress its own results again. `--output` naming the folder itself leaves nothing to compress; plain `tinify ./images` compresses in place.
+
+Running `tinify ./images` again skips what it already did, before anything is uploaded: see [Running tinify again](#running-tinify-again).
 
 ### Without overwriting the originals
 
@@ -165,11 +167,16 @@ With `best`, Tinify compresses to every format it supports and keeps only the sm
 
 ### Existing files and name collisions
 
-`tinify` only ever replaces the image it was given. If a result would land on any other file that already exists, the image is skipped and reported as a failure, and `tinify` exits `1`. That file could be `photo.webp` next to `photo.png` when converting, or `compressed/logo.png` from an earlier run. Delete the old file to redo it.
+`tinify` only ever replaces the image it was given. If a result would land on any other file that already exists, the image is skipped, not failed, and `tinify` still exits `0`. That file could be `photo.webp` next to `photo.png` when converting, or `compressed/logo.png` from an earlier run. Delete the old file to redo it.
+
+Two rules decide what counts as an earlier result:
+
+- **A pair given together.** With `tinify ./images --convert=webp`, if `a.png` and its `a.webp` are both inputs, both are skipped: `a.png` because its result exists, `a.webp` because it is the result of `a.png`. The cost: an unrelated `photo.webp` next to `photo.png` isn't compressed by `--convert=webp`.
+- **`--convert=best`.** The result's name is only known once Tinify has picked the format, so any image file with the same name (`.png`, `.jpg`, `.jpeg`, `.webp`, `.avif`, `.jxl`) counts as an earlier result. If that file is also an input, tinify uses [the record](#running-tinify-again) to tell which of the two is the result. When the record doesn't tell, both are skipped as ambiguous, with a warning naming the other file: delete the one that is the result, or rename one. The cost: an unrelated `logo.png` and `logo.jpg` side by side aren't compressed by `--convert=best`.
 
 `--convert` replaces the extension, so two files whose names differ only by extension collide: `pic.avif` and `pic.jxl` both want to become `pic.webp`. The same happens with `--output` when two inputs share a name, such as `a/logo.png` and `b/logo.png`. `tinify` refuses to overwrite the first result, reports the second as a failure, and exits `1`. Rename one of them, or process them in separate runs.
 
-Both are caught before the image is uploaded, so they cost no credit. The exception is `--convert=best`: the name is only known once Tinify has picked the format. Uploads to S3 are not checked, so they replace whatever is at that key.
+Skips and collisions are all caught before the image is uploaded, so they cost no credit, `--convert=best` included. Uploads to S3 are not checked, so they replace whatever is at that key.
 
 ### Convert a whole folder into a new one
 
@@ -220,6 +227,27 @@ Flags stack. Compress a folder, convert to WebP, cap the width, write somewhere 
 tinify ./photos --convert=webp --resize=1200x --output=./web
 ```
 
+## Running tinify again
+
+Run `tinify` again on the same images and it skips what it already did, before any upload. An image whose result is already there is skipped (see [Existing files and name collisions](#existing-files-and-name-collisions)). An image tinify compressed in place, or whose result you deleted, is recognised by a record:
+
+`~/.config/tinify/compressed` (in your user profile folder on Windows) holds one line per image tinify wrote: the settings (`--resize`, `--convert`) and the SHA-256 of the image. It belongs to the machine, only grows (about 70 bytes per image), and isn't used for S3 output. A dry run reads it and writes nothing.
+
+- If you delete the record, tinify compresses those images again: it costs credits, and images compressed in place get a second lossy pass.
+- `--recompress` compresses again what the record lists. Existing results are still skipped.
+- If you edit an image, it's compressed again, but its existing `--output` or `--convert` result is kept: delete it to redo it.
+- Don't point two runs at the same images at once.
+
+### Teams and CI
+
+Each machine has its own record, so a fresh CI checkout compresses everything. Compress only what git says changed:
+
+```bash
+git diff -z --name-only --diff-filter=AM origin/main...HEAD -- '*.png' '*.jpg' | xargs -0 -r tinify --
+```
+
+`-z` and `-0` keep names with spaces or non-ASCII characters whole. `-r` runs nothing when no image changed (a bare `tinify` is a usage error). `...HEAD` leaves out images changed on main since your branch started.
+
 ## Uploading to S3
 
 Point `--output` at an S3 URL and results go straight to the bucket instead of your disk.
@@ -252,7 +280,9 @@ tinify ./images --output=./out | jq '.results[].output.size'
 
 Force it in a terminal with `--json`.
 
-The shape is always an object with a `results` array. `failures` is present only if something failed, `log` only with `--verbose`, and `dryRun` only with `--dry-run` — so `.results[]` is safe to pipe unconditionally. A result's or a failure's `path` is the image's full path, so `b.png` in two folders is two different paths.
+The shape is always an object with a `results` array. `failures` is present only if something failed, `skipped` only if something was skipped, `log` only with `--verbose`, and `dryRun` only with `--dry-run` — so `.results[]` is safe to pipe unconditionally. A result's or a failure's `path` is the image's full path, so `b.png` in two folders is two different paths.
+
+Each entry of `skipped` has the image's full `path`, an `outputPath` (the existing result, the image itself when compressed in place, or the copy with `--output`), and a `reason`: `already-compressed`, `result-exists`, `result-of-input` or `ambiguous`. The last two also have `of`, the path of the other image. `results` and `skipped` together cover every image that has a file on disk; a skip never changes the exit code.
 
 A result has `unchanged: true` when Tinify couldn't make the image any smaller, so it was left as it is (with `--output`, copied there as it is). Its `output.size` then equals its `input.size`.
 
@@ -268,6 +298,7 @@ Some errors would hit every remaining file, such as an invalid key, a monthly li
 | `--resize=WxH`     | Resize. Also `Wx` or `xH`                                |
 | `--method=METHOD`  | `fit`, `scale`, `cover`, or `thumb`. Requires `--resize` |
 | `--output=PATH`    | Write to a folder, or to `s3://bucket/path/`             |
+| `--recompress`     | Compress images tinify already compressed again          |
 | `--dry-run`        | List what would happen. No API call, no key needed       |
 | `--`               | Treat everything after it as a file name                 |
 | `--json`           | Force JSON output                                        |
