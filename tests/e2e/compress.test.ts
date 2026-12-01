@@ -304,7 +304,7 @@ describe.each(BUILDS)("%s", (build) => {
       expect(code).toBe(1);
       const { failures } = parseReport(stdout);
       expect(failures).toHaveLength(1);
-      expect(failures?.[0]?.path).toBe("a.jpg");
+      expect(failures?.[0]?.path).toBe(jpg);
       expect(failures?.[0]?.message).toContain("output collision");
       expect(uploads()).toBe(1);
       expectResult(s.path("a.webp"), "a.png", "image/webp");
@@ -657,7 +657,7 @@ describe.each(BUILDS)("%s", (build) => {
       const { code, stdout } = await s.tinify([big, small], {}, { fileSizeLimitKiB: 8 });
       expect(code).toBe(1);
       const { results, failures = [] } = parseReport(stdout);
-      expect(failures.map((f) => f.path)).toEqual(["big.png"]);
+      expect(failures.map((f) => f.path)).toEqual([big]);
       expect(failures[0]!.message).toContain("may be damaged");
       expect(failures[0]!.message).toContain("EFBIG");
       expect(results.map((r) => r.relativePath)).toEqual(["small.png"]);

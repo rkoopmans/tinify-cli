@@ -1,10 +1,11 @@
-import { basename, dirname, join, relative } from "node:path";
+import { basename } from "node:path";
 
 import * as clack from "@clack/prompts";
 
 import { formatBytes } from "./bytes";
 import type { CompressOptions, CompressResult, CompressSummary } from "./compress";
 import { CliError } from "./errors";
+import { displayPath } from "./files";
 import { writeAll } from "./write-file";
 
 type SummaryOptions = Pick<CompressOptions, "dryRun" | "output" | "convert" | "resize">;
@@ -13,6 +14,7 @@ type LineOptions = Pick<CompressOptions, "dryRun" | "output">;
 export interface UI {
   start(fileCount: number): void;
   onFileComplete(result: CompressResult): void;
+  /** `filePath` is in full, as in the failure. */
   onFileError(filePath: string, error: Error): void;
   /**
    * Shows the summary, written whole before it resolves, unless `stop` is aborted
@@ -32,15 +34,14 @@ function savings(inputSize: number, outputSize: number): number {
   return ((inputSize - outputSize) / inputSize) * 100;
 }
 
-/** The output's name, relative to the input's folder, when converting renamed it. */
+/** Where the result went, when converting renamed it. */
 function renamedTo(r: CompressResult): string | undefined {
   if (r.outputPath === null || basename(r.outputPath) === basename(r.path)) return undefined;
-  const dir = dirname(r.relativePath);
-  return dir === "." ? basename(r.outputPath) : join(dir, basename(r.outputPath));
+  return displayPath(r.outputPath);
 }
 
 export function formatResultLine(r: CompressResult, options: LineOptions): string {
-  const name = r.relativePath;
+  const name = displayPath(r.path);
   if (options.output.kind === "s3") {
     const line = `${name} → ${r.outputPath}`;
     return options.dryRun ? `${line}  ${formatBytes(r.input.size)}` : line;
@@ -49,7 +50,7 @@ export function formatResultLine(r: CompressResult, options: LineOptions): strin
     // With --output, the result goes to a folder: show the path it would be written to.
     const to =
       options.output.kind === "dir" && r.outputPath !== null
-        ? relative(process.cwd(), r.outputPath)
+        ? displayPath(r.outputPath)
         : renamedTo(r);
     const dest = r.outputPath === null ? " → (format chosen by Tinify)" : arrow(to);
     return `${name}${dest}  ${formatBytes(r.input.size)}`;
@@ -165,12 +166,13 @@ function createTuiUI(showProgress: boolean, isVerbose: boolean): UI {
       }
     },
     onFileComplete(result) {
-      bar?.advance(1, result.relativePath);
+      bar?.advance(1, displayPath(result.path));
     },
     onFileError(filePath, err) {
-      const line = `tinify: ${filePath}: ${err.message}`;
+      const shown = displayPath(filePath);
+      const line = `tinify: ${shown}: ${err.message}`;
       if (bar) {
-        bar.advance(1, filePath);
+        bar.advance(1, shown);
         held.push(line);
       } else {
         clack.log.error(line);

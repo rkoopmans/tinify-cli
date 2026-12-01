@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { clackMock, IS_WINDOWS, resetClackMock, silenceConsole } from "./helpers";
 
@@ -15,12 +15,17 @@ const inPlace = parseOutputTarget(undefined);
 const toS3 = parseOutputTarget("s3://bucket/");
 const NO_OUTPUT = { size: null, type: null, width: null, height: null };
 
+/** A full path below the current folder, as resolveFiles makes for a relative argument. */
+const here = (...parts: string[]) => join(process.cwd(), ...parts);
+
+/** Compressed in place, unless `overrides` says otherwise. */
 function makeResult(overrides: Partial<CompressResult> = {}): CompressResult {
+  const path = overrides.path ?? here("photo.png");
   return {
     input: { size: 10_000, type: "image/png" },
     output: { size: 4_000, type: "image/png", width: 800, height: 600 },
-    path: "/abs/photo.png",
-    outputPath: "/abs/photo.png",
+    path,
+    outputPath: path,
     relativePath: "photo.png",
     ...overrides,
   };
@@ -39,23 +44,55 @@ describe("formatResultLine", () => {
   });
 
   test("converted → new name, sizes and savings", () => {
-    const r = makeResult({ outputPath: "/abs/photo.webp", ...sized(10_000, 2_000) });
+    const r = makeResult({ outputPath: here("photo.webp"), ...sized(10_000, 2_000) });
     expect(formatResultLine(r, { output: inPlace })).toBe(
       "photo.png → photo.webp  10 KB → 2 KB  (80%)",
     );
   });
 
-  test("converted in a subfolder → keeps the subfolder in the new name", () => {
+  test("converted in a subfolder → keeps the folders in the new name", () => {
     // Relative paths use the OS's separator, as resolveFiles makes them.
     const r = makeResult({
       relativePath: join("sub", "photo.png"),
-      path: "/abs/sub/photo.png",
-      outputPath: "/out/sub/photo.webp",
+      path: here("site", "sub", "photo.png"),
+      outputPath: here("site", "sub", "photo.webp"),
       ...sized(4_096, 1_024),
     });
     expect(formatResultLine(r, { output: inPlace })).toBe(
-      `${join("sub", "photo.png")} → ${join("sub", "photo.webp")}  4 KB → 1 KB  (75%)`,
+      `${join("site", "sub", "photo.png")} → ${join("site", "sub", "photo.webp")}  4 KB → 1 KB  (75%)`,
     );
+  });
+
+  test("converted into --output → the path it was written to", () => {
+    const r = makeResult({
+      relativePath: "a.png",
+      path: here("site1", "a.png"),
+      outputPath: here("out", "a.webp"),
+      ...sized(8_000, 3_000),
+    });
+    expect(formatResultLine(r, { output: parseOutputTarget("out") })).toBe(
+      `${join("site1", "a.png")} → ${join("out", "a.webp")}  8 KB → 3 KB  (63%)`,
+    );
+  });
+
+  test("a.png in two folders → each line names its image from the current folder", () => {
+    // `tinify site1 site2`: both are a.png below their folder.
+    const lines = ["site1", "site2"].map((folder) =>
+      formatResultLine(
+        makeResult({ relativePath: "a.png", path: here(folder, "a.png"), ...sized(8_000, 3_000) }),
+        { output: inPlace },
+      ),
+    );
+    expect(lines).toEqual([
+      `${join("site1", "a.png")}  8 KB → 3 KB  (63%)`,
+      `${join("site2", "a.png")}  8 KB → 3 KB  (63%)`,
+    ]);
+  });
+
+  test("an image outside the current folder → its full path", () => {
+    const outside = join(dirname(process.cwd()), "elsewhere", "a.png");
+    const r = makeResult({ relativePath: "a.png", path: outside, ...sized(8_000, 3_000) });
+    expect(formatResultLine(r, { output: inPlace })).toBe(`${outside}  8 KB → 3 KB  (63%)`);
   });
 
   test("written to another folder under the same name → no arrow", () => {
@@ -95,7 +132,7 @@ describe("formatResultLine", () => {
     });
 
     test("converting → the planned name", () => {
-      const r = makeResult({ outputPath: "/abs/photo.jxl", output: NO_OUTPUT });
+      const r = makeResult({ outputPath: here("photo.jxl"), output: NO_OUTPUT });
       expect(formatResultLine(r, { dryRun, output: inPlace })).toBe("photo.png → photo.jxl  10 KB");
     });
 
@@ -439,13 +476,13 @@ describe("TUI mode", () => {
     expect(clackMock.progress).not.toHaveBeenCalled();
   });
 
-  test("completed and failed files both advance the bar", () => {
+  test("completed and failed files both advance the bar, named from the current folder", () => {
     const ui = createUI("tui", { progress: true });
     ui.start(2);
-    ui.onFileComplete(makeResult({ relativePath: "sub/a.png" }));
-    ui.onFileError("b.png", new Error("boom"));
-    expect(bar.advance).toHaveBeenCalledWith(1, "sub/a.png");
-    expect(bar.advance).toHaveBeenCalledWith(1, "b.png");
+    ui.onFileComplete(makeResult({ relativePath: "a.png", path: here("site1", "a.png") }));
+    ui.onFileError(here("site2", "b.png"), new Error("boom"));
+    expect(bar.advance).toHaveBeenCalledWith(1, join("site1", "a.png"));
+    expect(bar.advance).toHaveBeenCalledWith(1, join("site2", "b.png"));
   });
 
   test("a file error while the bar is shown is printed after the bar stops", async () => {
@@ -488,11 +525,16 @@ describe("TUI mode", () => {
     expect(clackMock.log.error).toHaveBeenCalledWith("tinify: bad.png: boom");
   });
 
+  test("a file error names the image from the current folder", () => {
+    createUI("tui", { progress: false }).onFileError(here("site1", "b.png"), new Error("boom"));
+    expect(clackMock.log.error).toHaveBeenCalledWith(`tinify: ${join("site1", "b.png")}: boom`);
+  });
+
   test("finish stops the bar, lists results, and totals the savings", () => {
     const ui = createUI("tui", { progress: true });
     ui.start(2);
-    const a = makeResult({ relativePath: "a.png", ...sized(1_000, 400) });
-    const b = makeResult({ relativePath: "b.png", ...sized(3_000, 1_000) });
+    const a = makeResult({ relativePath: "a.png", path: here("a.png"), ...sized(1_000, 400) });
+    const b = makeResult({ relativePath: "b.png", path: here("b.png"), ...sized(3_000, 1_000) });
     ui.finish({ results: [a, b], failures: [] }, { output: inPlace });
 
     expect(bar.stop).toHaveBeenCalled();

@@ -205,7 +205,7 @@ describe("only the input itself is ever replaced", () => {
     expect(results).toEqual([]);
     expect(failures).toEqual([
       {
-        path: "photo.png",
+        path: join(dir, "photo.png"),
         message: `${join(dir, "photo.webp")} already exists; refusing to overwrite it`,
       },
     ]);
@@ -227,7 +227,10 @@ describe("only the input itself is ever replaced", () => {
       expect(t.default.fromFile).toHaveBeenCalledWith(webp);
       expect(results.map((r) => r.relativePath)).toEqual(["logo.webp"]);
       expect(failures).toEqual([
-        { path: "logo.png", message: `${webp} already exists; refusing to overwrite it` },
+        {
+          path: join(dir, "logo.png"),
+          message: `${webp} already exists; refusing to overwrite it`,
+        },
       ]);
     },
   );
@@ -257,7 +260,10 @@ describe("only the input itself is ever replaced", () => {
       expect(t.default.fromFile).not.toHaveBeenCalled();
       expect(results).toEqual([]);
       expect(failures).toEqual([
-        { path: "photo.png", message: `${webp} already exists; refusing to overwrite it` },
+        {
+          path: join(dir, "photo.png"),
+          message: `${webp} already exists; refusing to overwrite it`,
+        },
       ]);
       expect(lstatSync(webp).isSymbolicLink()).toBe(true);
     },
@@ -284,7 +290,7 @@ describe("only the input itself is ever replaced", () => {
       expect(t.default.fromFile).not.toHaveBeenCalled();
       expect(failures).toEqual([
         {
-          path: "photo.png",
+          path: photo.filePath,
           message: `${join(out, "photo.png")} already exists; refusing to overwrite it`,
         },
       ]);
@@ -367,7 +373,7 @@ describe("writing the result", () => {
     const { failures } = await compressFiles([photo], opts({ convert: "webp" }));
 
     expect(failures).toEqual([
-      { path: "photo.png", message: `${webp} already exists; refusing to overwrite it` },
+      { path: join(dir, "photo.png"), message: `${webp} already exists; refusing to overwrite it` },
     ]);
     expect(readFileSync(webp, "utf-8")).toBe("someone else's");
   });
@@ -421,8 +427,8 @@ describe("writing the result", () => {
         expect(t.default.fromFile).toHaveBeenCalledTimes(1);
         expect(t.default.fromFile).toHaveBeenCalledWith(c.filePath);
         expect(failures).toEqual([
-          { path: "a.png", message: `the folder ${locked} is not writable (EACCES)` },
-          { path: "b.png", message: `the folder ${locked} is not writable (EACCES)` },
+          { path: join(locked, "a.png"), message: `the folder ${locked} is not writable (EACCES)` },
+          { path: join(locked, "b.png"), message: `the folder ${locked} is not writable (EACCES)` },
         ]);
         expect(results.map((r) => r.relativePath)).toEqual(["c.png"]);
         expect(stopped).toBeUndefined();
@@ -444,7 +450,7 @@ describe("writing the result", () => {
     try {
       const { failures, results, stopped } = await compressFiles([a, ...others], opts());
       expect(failures).toHaveLength(1);
-      expect(failures[0]!.path).toBe("a.png");
+      expect(failures[0]!.path).toBe(a.filePath);
       expect(failures[0]!.message).not.toStartWith("not processed:");
       expect(results.map((r) => r.relativePath)).toEqual(["b.png", "c.png", "d.png"]);
       expect(stopped).toBeUndefined();
@@ -676,7 +682,7 @@ describe("dry run", () => {
     expect(results).toEqual([]);
     expect(failures).toEqual([
       {
-        path: "photo.png",
+        path: join(dir, "photo.png"),
         message: `${join(out, "photo.png")} already exists; refusing to overwrite it`,
       },
     ]);
@@ -696,7 +702,7 @@ describe("dry run", () => {
       );
 
       expect(results).toEqual([]);
-      expect(failures.map((f) => f.path)).toEqual(["photo.png"]);
+      expect(failures.map((f) => f.path)).toEqual([photo.filePath]);
     } finally {
       chmodSync(locked, 0o755);
     }
@@ -726,7 +732,7 @@ describe("dry run", () => {
     );
 
     expect(results).toEqual([]);
-    expect(failures.map((f) => f.path)).toEqual(["sub/a.png"]);
+    expect(failures.map((f) => f.path)).toEqual([blocked.filePath]);
     // Linux and macOS refuse the path itself (ENOTDIR); Windows calls it missing, and then
     // its folder is found to be a file.
     expect(failures[0]!.message).toContain(IS_WINDOWS ? "sub is not a folder" : "ENOTDIR");
@@ -773,7 +779,7 @@ describe("local destination is checked before anything is uploaded", () => {
 
     expect(t.default.fromFile).toHaveBeenCalledTimes(1);
     expect(t.default.fromFile).toHaveBeenCalledWith(fine.filePath);
-    expect(failures.map((f) => f.path)).toEqual(["sub/a.png"]);
+    expect(failures.map((f) => f.path)).toEqual([blocked.filePath]);
     expect(results.map((r) => r.relativePath)).toEqual(["b.png"]);
   });
 
@@ -789,7 +795,7 @@ describe("local destination is checked before anything is uploaded", () => {
       expect(t.default.fromFile).toHaveBeenCalledTimes(1);
       expect(t.default.fromFile).toHaveBeenCalledWith(other.filePath);
       expect(failures).toEqual([
-        { path: "photo.png", message: expect.stringContaining("is not writable") },
+        { path: join(dir, "photo.png"), message: expect.stringContaining("is not writable") },
       ]);
       expect(results.map((r) => r.relativePath)).toEqual(["b.png"]);
       expect(readFileSync(photo.filePath)).toEqual(Buffer.alloc(100));
@@ -922,9 +928,9 @@ describe("S3 output", () => {
     expect(t.default.fromFile).toHaveBeenCalledTimes(1);
     expect(results).toEqual([]);
     expect(failures).toEqual([
-      { path: "a.png", message: "Access Denied" },
-      { path: "b.png", message: `not processed: ${reason}` },
-      { path: "c.png", message: `not processed: ${reason}` },
+      { path: join(dir, "a.png"), message: "Access Denied" },
+      { path: join(dir, "b.png"), message: `not processed: ${reason}` },
+      { path: join(dir, "c.png"), message: `not processed: ${reason}` },
     ]);
     expect(stopped).toEqual({ reason, notProcessed: 2 });
     expect(ui.finish).toHaveBeenCalledTimes(1);
@@ -943,7 +949,7 @@ describe("S3 output", () => {
     );
 
     expect(results.map((r) => r.relativePath)).toEqual(["b.png", "c.png"]);
-    expect(failures.map((f) => f.path)).toEqual(["broken.png"]);
+    expect(failures.map((f) => f.path)).toEqual([files[0]!.filePath]);
     expect(stopped).toBeUndefined();
   });
 
@@ -1000,9 +1006,27 @@ describe("errors", () => {
     const { results, failures } = await compressFiles([good, bad], opts());
 
     expect(results.map((r) => r.relativePath)).toEqual(["good.png"]);
-    expect(failures).toEqual([{ path: "bad.png", message: "boom" }]);
+    expect(failures).toEqual([{ path: join(dir, "bad.png"), message: "boom" }]);
     expect(ui.onFileError).toHaveBeenCalledTimes(1);
     expect(ui.onFileComplete).toHaveBeenCalledTimes(1);
+  });
+
+  test("b.png broken in two folders: each failure names its own image by its full path", async () => {
+    // As resolveFiles finds them for `tinify site1 site2`: both are b.png below their folder.
+    const one = imageFile(join(dir, "site1"), "b.png");
+    const two = imageFile(join(dir, "site2"), "b.png");
+    t.default.fromFile.mockImplementation(() => {
+      throw new Error("boom");
+    });
+
+    const { failures } = await compressFiles([one, two], opts());
+
+    expect(failures).toEqual([
+      { path: one.filePath, message: "boom" },
+      { path: two.filePath, message: "boom" },
+    ]);
+    expect(ui.onFileError).toHaveBeenCalledWith(one.filePath, expect.any(Error));
+    expect(ui.onFileError).toHaveBeenCalledWith(two.filePath, expect.any(Error));
   });
 
   test("an account error (bad key, monthly limit) stops the run", async () => {
@@ -1016,7 +1040,7 @@ describe("errors", () => {
     // The two uploads already in flight fail; the other two are never sent.
     expect(t.default.fromFile).toHaveBeenCalledTimes(2);
     expect(results).toEqual([]);
-    expect(failures.map((f) => f.path)).toEqual(["a.png", "b.png", "c.png", "d.png"]);
+    expect(failures.map((f) => f.path)).toEqual(files.map((f) => f.filePath));
     expect(failures[3]!.message).toStartWith("not processed: Tinify rejected the request");
     // The stop message comes from finish(), once the progress bar has stopped.
     expect(stopped).toEqual({
@@ -1117,8 +1141,8 @@ describe("stopping", () => {
     expect(existsSync(join(dir, "c.webp"))).toBe(false);
     expect(open.mock.calls.map(([path]) => path)).toEqual([join(dir, "a.webp")]);
     expect(summary.failures).toEqual([
-      { path: "b.png", message: "not processed: interrupted during its upload" },
-      { path: "c.png", message: "not processed: interrupted" },
+      { path: join(dir, "b.png"), message: "not processed: interrupted during its upload" },
+      { path: join(dir, "c.png"), message: "not processed: interrupted" },
     ]);
     expect(summary.stopped).toEqual({ reason: "interrupted", notProcessed: 2 });
     expect(ui.onFileComplete).toHaveBeenCalledTimes(1);
@@ -1146,7 +1170,7 @@ describe("stopping", () => {
     expect(written).toEqual(Buffer.from(data));
     expect(summary.results.map((r) => r.relativePath)).toEqual(["a.png"]);
     expect(summary.failures).toEqual([
-      { path: "b.png", message: "not processed: interrupted during its upload" },
+      { path: join(dir, "b.png"), message: "not processed: interrupted during its upload" },
     ]);
     expect(summary.stopped).toEqual({ reason: "interrupted", notProcessed: 1 });
     // Once the write starts, nothing but the write is left to wait for.
@@ -1172,8 +1196,8 @@ describe("stopping", () => {
     await releaseUploads();
 
     expect(summary.failures).toEqual([
-      { path: "a.png", message: "ENOSPC: no space left" },
-      { path: "b.png", message: "not processed: interrupted during its upload" },
+      { path: join(dir, "a.png"), message: "ENOSPC: no space left" },
+      { path: join(dir, "b.png"), message: "not processed: interrupted during its upload" },
     ]);
     expect(summary.stopped).toEqual({ reason: "interrupted", notProcessed: 1 });
   });
@@ -1189,8 +1213,8 @@ describe("stopping", () => {
       expect(stat).not.toHaveBeenCalled(); // no image is even started
       expect(summary.results).toEqual([]);
       expect(summary.failures).toEqual([
-        { path: "a.png", message: "not processed: interrupted" },
-        { path: "b.png", message: "not processed: interrupted" },
+        { path: join(dir, "a.png"), message: "not processed: interrupted" },
+        { path: join(dir, "b.png"), message: "not processed: interrupted" },
       ]);
       expect(summary.stopped).toEqual({ reason: "interrupted", notProcessed: 2 });
     } finally {
@@ -1221,7 +1245,7 @@ describe("stopping", () => {
         expect(t.default.fromFile).not.toHaveBeenCalled();
         expect(summary.results).toEqual([]);
         expect(summary.failures).toEqual([
-          { path: "photo.png", message: "not processed: interrupted" },
+          { path: join(dir, "photo.png"), message: "not processed: interrupted" },
         ]);
         expect(ui.verbose).not.toHaveBeenCalled();
       } finally {
@@ -1252,8 +1276,8 @@ describe("stopping", () => {
       controller.abort();
       const summary = await run;
       expect(summary.failures).toEqual([
-        { path: "a.png", message: "not processed: interrupted during its upload" },
-        { path: "b.png", message: "not processed: interrupted" },
+        { path: join(dir, "a.png"), message: "not processed: interrupted during its upload" },
+        { path: join(dir, "b.png"), message: "not processed: interrupted" },
       ]);
     } finally {
       releaseB();
@@ -1277,9 +1301,9 @@ describe("stopping", () => {
 
     expect(t.default.fromFile).toHaveBeenCalledTimes(2);
     expect(summary.failures).toEqual([
-      { path: "a.png", message: "not processed: interrupted during its upload" },
-      { path: "b.png", message: "not processed: interrupted during its upload" },
-      { path: "c.png", message: "not processed: interrupted" },
+      { path: join(dir, "a.png"), message: "not processed: interrupted during its upload" },
+      { path: join(dir, "b.png"), message: "not processed: interrupted during its upload" },
+      { path: join(dir, "c.png"), message: "not processed: interrupted" },
     ]);
     expect(summary.stopped).toEqual({ reason: "interrupted", notProcessed: 3 });
     expect(open).not.toHaveBeenCalled();
@@ -1308,7 +1332,7 @@ describe("stopping", () => {
       await Bun.sleep(0);
 
       expect(summary.failures).toEqual([
-        { path: "photo.png", message: "not processed: interrupted during its upload" },
+        { path: join(dir, "photo.png"), message: "not processed: interrupted during its upload" },
       ]);
       expect(ui.verbose).not.toHaveBeenCalledWith(expect.stringContaining("Completed"));
       expect(ui.onFileComplete).not.toHaveBeenCalled();
@@ -1346,16 +1370,25 @@ describe("UI calls", () => {
     );
   });
 
-  test("verbose messages for upload, convert, resize and completion", async () => {
-    await compressFiles(
-      [imageFile(dir, "photo.png")],
-      opts({ convert: "webp", resize: { method: "fit", width: 800, height: 600 } }),
-    );
+  test("verbose messages for upload, convert, resize and completion name the image from the current folder", async () => {
+    const cwd = process.cwd();
+    process.chdir(dir);
+    try {
+      // resolveFiles resolves `site1` against the current folder (a real path on macOS,
+      // where dir is under the /var symlink).
+      await compressFiles(
+        [imageFile(join(process.cwd(), "site1"), "photo.png")],
+        opts({ convert: "webp", resize: { method: "fit", width: 800, height: 600 } }),
+      );
+    } finally {
+      process.chdir(cwd);
+    }
+    const shown = join("site1", "photo.png");
     for (const message of [
-      "Uploading photo.png",
-      "Converting photo.png to webp",
-      "Resizing photo.png: fit 800x600",
-      "Completed photo.png",
+      `Uploading ${shown}`,
+      `Converting ${shown} to webp`,
+      `Resizing ${shown}: fit 800x600`,
+      `Completed ${shown}`,
     ]) {
       expect(ui.verbose).toHaveBeenCalledWith(expect.stringContaining(message));
     }

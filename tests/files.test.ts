@@ -1,11 +1,41 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { chmodSync, mkdirSync, symlinkSync } from "node:fs";
 import * as fsp from "node:fs/promises";
-import { join, sep } from "node:path";
+import { dirname, join, sep } from "node:path";
 
 import { CliError } from "../src/errors";
-import { realPath, resolveFiles } from "../src/files";
+import { displayPath, realPath, resolveFiles } from "../src/files";
 import { cleanDir, IS_ROOT, IS_WINDOWS, tempDir, touchFile } from "./helpers";
+
+/**
+ * Runs `fn` with `folder` as the current folder, passing that folder as process.cwd()
+ * reports it: its real path, which on macOS isn't `folder` (temp folders are under the
+ * /var symlink).
+ */
+async function inFolder<T>(folder: string, fn: (cwd: string) => Promise<T>): Promise<T> {
+  const before = process.cwd();
+  process.chdir(folder);
+  try {
+    return await fn(process.cwd());
+  } finally {
+    process.chdir(before);
+  }
+}
+
+describe("displayPath", () => {
+  test("below the current folder → from it", () => {
+    expect(displayPath(join(process.cwd(), "site1", "a.png"))).toBe(join("site1", "a.png"));
+  });
+
+  test("outside the current folder → in full", () => {
+    const outside = join(dirname(process.cwd()), "elsewhere", "a.png");
+    expect(displayPath(outside)).toBe(outside);
+  });
+
+  test("the current folder itself → .", () => {
+    expect(displayPath(process.cwd())).toBe(".");
+  });
+});
 
 describe("resolveFiles", () => {
   let dir: string;
@@ -50,18 +80,31 @@ describe("resolveFiles", () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
+  test("a missing path named from the current folder fails under its full path", async () => {
+    const good = touchFile(dir, "ok.png");
+    await inFolder(dir, async (cwd) => {
+      const { failures } = await resolveFiles(["nope.png", good], warn);
+      expect(failures).toEqual([{ path: join(cwd, "nope.png"), message: "not found" }]);
+    });
+  });
+
   describe.skipIf(IS_WINDOWS || IS_ROOT)("folders that can't be read", () => {
-    test("an unreadable subfolder is a failure; the rest is found", async () => {
+    test("an unreadable subfolder is a failure under its full path; the rest is found", async () => {
       const photos = join(dir, "photos");
       touchFile(dir, "photos/a.png");
       touchFile(dir, "photos/private folder/b.png");
       chmodSync(join(photos, "private folder"), 0o000);
       try {
-        const { files, failures } = await resolveFiles([photos], warn);
-        expect(files.map((f) => f.relativePath)).toEqual(["a.png"]);
-        expect(failures).toEqual([
-          { path: join(photos, "private folder"), message: "can't read this folder (EACCES)" },
-        ]);
+        await inFolder(dir, async (cwd) => {
+          const { files, failures } = await resolveFiles(["photos"], warn);
+          expect(files.map((f) => f.relativePath)).toEqual(["a.png"]);
+          expect(failures).toEqual([
+            {
+              path: join(cwd, "photos", "private folder"),
+              message: "can't read this folder (EACCES)",
+            },
+          ]);
+        });
       } finally {
         chmodSync(join(photos, "private folder"), 0o755);
       }
@@ -116,6 +159,15 @@ describe("resolveFiles", () => {
     const gone = join(dir, "nope.png");
     await expect(resolveFiles([gone], warn)).rejects.toThrow("no valid image files found");
     expect(warn).toHaveBeenCalledWith(`tinify: ${gone}: not found`);
+  });
+
+  test("nothing left: the warning names a path from the current folder", async () => {
+    await inFolder(dir, async () => {
+      await expect(resolveFiles([join("sub", "nope.png")], warn)).rejects.toThrow(
+        "no valid image files found",
+      );
+    });
+    expect(warn).toHaveBeenCalledWith(`tinify: ${join("sub", "nope.png")}: not found`);
   });
 
   test("no usable files → CliError", async () => {

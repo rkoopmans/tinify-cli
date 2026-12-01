@@ -146,7 +146,7 @@ describe.each(BUILDS)("%s", (build) => {
         const { code, stdout } = await s.tinify([root, "--convert=webp"]);
         expect(code).toBe(1);
         const { failures } = parseReport(stdout);
-        expect(failures?.map((f) => f.path)).toEqual([join("ro", "b.png")]);
+        expect(failures?.map((f) => f.path)).toEqual([join(root, "ro", "b.png")]);
         expect(failures?.[0]?.message).toContain("is not writable");
         expect(
           e()
@@ -171,6 +171,7 @@ describe.each(BUILDS)("%s", (build) => {
         const run = await s.tinify([root, "--convert=webp"]);
         const report = checkedRun(run, { codes: [1], known: /not writable|EPERM|EACCES/ });
         return {
+          root,
           code: run.code,
           failures: report.failures,
           ids: e()
@@ -189,7 +190,7 @@ describe.each(BUILDS)("%s", (build) => {
         const v = setup.get();
         if (!v) return;
         expect(v.code).toBe(1);
-        expect(v.failures?.map((f) => f.path)).toEqual([join("ro", "b.png")]);
+        expect(v.failures?.map((f) => f.path)).toEqual([join(v.root, "ro", "b.png")]);
         expect(v.failures?.[0]?.message).toContain("is not writable");
         expect(v.ids).toEqual(["a.png"]);
       },

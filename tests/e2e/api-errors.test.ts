@@ -26,10 +26,30 @@ describe.each(BUILDS)("%s", (build) => {
     expect(code).toBe(1);
     const { failures } = parseReport(stdout);
     expect(failures).toHaveLength(1);
-    expect(failures?.[0]?.path).toBe("b.png");
+    expect(failures?.[0]?.path).toBe(b);
     expect(failures?.[0]?.message).toContain("(HTTP 413/");
     expect(isResult(a) && isResult(c)).toBe(true);
     expect(readFileSync(b)).toEqual(before);
+  });
+
+  test("b.png refused in two folders: each failure names its own image in full", async () => {
+    const s = e().sandbox();
+    for (const site of ["site1", "site2"]) {
+      writeImage(s.path(site, "a.png"));
+      writeImage(s.path(site, "b.png"));
+    }
+    e().api.fail("upload", "b.png", { status: 415 }, "every");
+    const { code, stdout } = await s.tinify([s.path("site1"), s.path("site2")]);
+    expect(code).toBe(1);
+    const { results, failures = [] } = parseReport(stdout);
+    expect(failures.map((f) => f.path)).toEqual([
+      s.path("site1", "b.png"),
+      s.path("site2", "b.png"),
+    ]);
+    expect(results.map((r) => r.path)).toEqual([
+      s.path("site1", "a.png"),
+      s.path("site2", "a.png"),
+    ]);
   });
 
   test("a file that isn't an image: 415 for it alone", async () => {
@@ -39,7 +59,7 @@ describe.each(BUILDS)("%s", (build) => {
     const { code, stdout } = await s.tinify([s.path("bad.png"), a]);
     expect(code).toBe(1);
     const { failures } = parseReport(stdout);
-    expect(failures?.[0]?.path).toBe("bad.png");
+    expect(failures?.[0]?.path).toBe(s.path("bad.png"));
     expect(failures?.[0]?.message).toContain("(HTTP 415/");
     expect(isResult(a)).toBe(true);
   });
@@ -52,7 +72,7 @@ describe.each(BUILDS)("%s", (build) => {
     expect(code).toBe(1);
     const { failures } = parseReport(stdout);
     expect(failures).toHaveLength(1);
-    expect(failures?.[0]?.path).toBe("empty.png");
+    expect(failures?.[0]?.path).toBe(s.path("empty.png"));
     expect(isResult(a)).toBe(true);
   });
 
@@ -74,8 +94,8 @@ describe.each(BUILDS)("%s", (build) => {
       const report = parseReport(stdout);
       expect(report.results.map((r) => r.relativePath)).toEqual(["b.png"]);
       const failed = Object.fromEntries((report.failures ?? []).map((f) => [f.path, f.message]));
-      expect(failed["a.png"]).toContain(`(HTTP ${status}/`);
-      expect(failed["c.png"]).toStartWith("not processed:");
+      expect(failed[a]).toContain(`(HTTP ${status}/`);
+      expect(failed[c]).toStartWith("not processed:");
       expect(stderr).toContain("1 file(s) not processed");
       expect(api.uploads().some((r) => r.inputId === "c.png")).toBe(false);
     },
@@ -115,7 +135,7 @@ describe.each(BUILDS)("%s", (build) => {
       expect(code).toBe(1);
       const { failures } = parseReport(stdout);
       expect(failures).toHaveLength(1);
-      expect(failures?.[0]?.path).toBe("a.png");
+      expect(failures?.[0]?.path).toBe(a);
       expect(failures?.[0]?.message).toContain(message);
       expect(isResult(b)).toBe(true);
     },
@@ -129,7 +149,7 @@ describe.each(BUILDS)("%s", (build) => {
     e().api.fail("result", "a.png", { status: 503 }, "every");
     const { code, stdout } = await s.tinify([a, b]);
     expect(code).toBe(1);
-    expect(parseReport(stdout).failures?.[0]?.path).toBe("a.png");
+    expect(parseReport(stdout).failures?.[0]?.path).toBe(a);
     expect(readFileSync(a)).toEqual(before);
     expect(isResult(b)).toBe(true);
   });

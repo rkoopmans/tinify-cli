@@ -252,7 +252,7 @@ tinify ./images --output=./out | jq '.results[].output.size'
 
 Force it in a terminal with `--json`.
 
-The shape is always an object with a `results` array. `failures` is present only if something failed, `log` only with `--verbose`, and `dryRun` only with `--dry-run` — so `.results[]` is safe to pipe unconditionally.
+The shape is always an object with a `results` array. `failures` is present only if something failed, `log` only with `--verbose`, and `dryRun` only with `--dry-run` — so `.results[]` is safe to pipe unconditionally. A result's or a failure's `path` is the image's full path, so `b.png` in two folders is two different paths.
 
 A result has `unchanged: true` when Tinify couldn't make the image any smaller, so it was left as it is (with `--output`, copied there as it is). Its `output.size` then equals its `input.size`.
 

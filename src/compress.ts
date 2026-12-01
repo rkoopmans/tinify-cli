@@ -6,7 +6,7 @@ import tinify from "tinify";
 
 import { formatBytes } from "./bytes";
 import { CliError, OutputCollisionError, OutputExistsError } from "./errors";
-import { realPath, type ResolvedFile } from "./files";
+import { displayPath, realPath, type ResolvedFile } from "./files";
 import { type ConvertFormat, convertMime, extensionFor, mimeForFile } from "./formats";
 import {
   isS3Folder,
@@ -55,6 +55,7 @@ export interface CompressResult {
 }
 
 export interface FileFailure {
+  /** Full, like a result's `path`: the same name in two folders is two failures. */
   path: string;
   message: string;
 }
@@ -230,6 +231,7 @@ async function compressFile(
 ): Promise<CompressResult> {
   const { file } = job;
   const { filePath, relativePath } = file;
+  const shown = displayPath(filePath);
   const { ui } = options;
   const target = options.output;
   const stats = await stat(filePath);
@@ -252,30 +254,30 @@ async function compressFile(
   if (options.signal?.aborted) throw new InterruptedError();
 
   if (options.dryRun) {
-    ui.verbose(`[dry-run] ${relativePath} (${formatBytes(input.size)})`);
+    ui.verbose(`[dry-run] ${shown} (${formatBytes(input.size)})`);
     return { input, output: NO_OUTPUT, path: filePath, outputPath: job.outputPath, relativePath };
   }
 
   const t0 = performance.now();
-  ui.verbose(`Uploading ${relativePath} (${formatBytes(input.size)})`);
+  ui.verbose(`Uploading ${shown} (${formatBytes(input.size)})`);
   job.uploading = true;
   let source = tinify.fromFile(filePath);
 
   if (options.convert) {
     source = source.convert({ type: convertMime(options.convert) });
-    ui.verbose(`Converting ${relativePath} to ${options.convert}`);
+    ui.verbose(`Converting ${shown} to ${options.convert}`);
   }
 
   if (options.resize) {
     const { method, width, height } = options.resize;
     source = source.resize(options.resize);
-    ui.verbose(`Resizing ${relativePath}: ${method} ${width ?? ""}x${height ?? ""}`);
+    ui.verbose(`Resizing ${shown}: ${method} ${width ?? ""}x${height ?? ""}`);
   }
 
   if (target.kind === "s3") {
     if (!s3) throw new Error("S3 output without credentials");
     const path = resolveS3Path(file, target, knownExtension(file, options.convert));
-    ui.verbose(`Storing ${relativePath} to ${s3Url(path)}`);
+    ui.verbose(`Storing ${shown} to ${s3Url(path)}`);
     const meta = source.store({
       service: "s3",
       aws_access_key_id: s3.accessKeyId,
@@ -286,7 +288,7 @@ async function compressFile(
     const [width, height] = await Promise.all([meta.width(), meta.height()]);
     // Stored after the run was interrupted: dropped, like any upload still in flight.
     if (options.signal?.aborted) throw new InterruptedError();
-    ui.verbose(`Completed ${relativePath} in ${Math.round(performance.now() - t0)}ms`);
+    ui.verbose(`Completed ${shown} in ${Math.round(performance.now() - t0)}ms`);
     return {
       input,
       output: { size: null, type: null, width: dimension(width), height: dimension(height) },
@@ -334,7 +336,7 @@ async function compressFile(
       job.writing = true;
       await writeNew(outputPath, await readFile(filePath), inputMode);
     }
-    ui.verbose(`Completed ${relativePath} in ${Math.round(performance.now() - t0)}ms`);
+    ui.verbose(`Completed ${shown} in ${Math.round(performance.now() - t0)}ms`);
     return {
       input,
       output: {
@@ -353,7 +355,7 @@ async function compressFile(
   if (destination === "in-place") await writeInPlace(outputPath, data);
   else await writeNew(outputPath, data, inputMode);
 
-  ui.verbose(`Completed ${relativePath} in ${Math.round(performance.now() - t0)}ms`);
+  ui.verbose(`Completed ${shown} in ${Math.round(performance.now() - t0)}ms`);
 
   return {
     input,
@@ -389,8 +391,8 @@ export async function compressFiles(
   const done: Array<[number, CompressResult]> = [];
   const failed: Array<[number, FileFailure]> = [];
   const fail = (index: number, file: ResolvedFile, err: Error) => {
-    ui.onFileError(file.relativePath, err);
-    failed.push([index, { path: file.relativePath, message: err.message }]);
+    ui.onFileError(file.filePath, err);
+    failed.push([index, { path: file.filePath, message: err.message }]);
   };
 
   const inputFailures = options.inputFailures ?? [];
@@ -486,7 +488,7 @@ export async function compressFiles(
   const skipped = jobs.slice(next);
   const reason = stopReason ?? "interrupted";
   const notProcessed = (job: Job, why: string) =>
-    failed.push([job.index, { path: job.file.relativePath, message: `not processed: ${why}` }]);
+    failed.push([job.index, { path: job.file.filePath, message: `not processed: ${why}` }]);
   for (const job of unsettled) {
     notProcessed(job, job.uploading ? "interrupted during its upload" : "interrupted");
   }

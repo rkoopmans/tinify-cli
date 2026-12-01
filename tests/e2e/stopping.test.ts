@@ -123,9 +123,9 @@ describe.skipIf(IS_WINDOWS)("stopping", () => {
           const report = parseReport(await new Response(proc.stdout).text());
           expect(report.results.map((r) => r.relativePath)).toEqual(["a.png"]);
           expect(report.failures).toEqual([
-            { path: "b.png", message: "not processed: interrupted during its upload" },
-            { path: "c.png", message: "not processed: interrupted during its upload" },
-            { path: "d.png", message: "not processed: interrupted" },
+            { path: files[1]!, message: "not processed: interrupted during its upload" },
+            { path: files[2]!, message: "not processed: interrupted during its upload" },
+            { path: files[3]!, message: "not processed: interrupted" },
           ]);
           for (const i of [1, 2, 3]) expect(readFileSync(files[i]!)).toEqual(before[i]!);
           expect(api.uploads().some((r) => r.inputId === "d.png")).toBe(false);

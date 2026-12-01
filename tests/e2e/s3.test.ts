@@ -91,7 +91,7 @@ describe.each(BUILDS)("%s", (build) => {
     const { results, failures = [] } = parseReport(stdout);
     expect(results).toEqual([]);
     expect(failures[0]).toMatchObject({
-      path: "a.png",
+      path: files[0],
       message: expect.stringContaining("AWS S3"),
     });
     expect(failures[1]?.message).toStartWith("not processed: first S3 upload failed");
@@ -111,7 +111,7 @@ describe.each(BUILDS)("%s", (build) => {
     expect(code).toBe(1);
     const { results, failures } = parseReport(stdout);
     expect(results.map((r) => r.relativePath)).toEqual(["a.png", "c.png"]);
-    expect(failures?.map((f) => f.path)).toEqual(["b.png"]);
+    expect(failures?.map((f) => f.path)).toEqual([files[1]!]);
   });
 
   describe("a non-ASCII key", () => {

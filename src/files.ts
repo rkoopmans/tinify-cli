@@ -1,5 +1,5 @@
 import { readdir, realpath, stat } from "node:fs/promises";
-import { basename, join, relative, resolve, sep } from "node:path";
+import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import type { FileFailure } from "./compress";
 import { CliError } from "./errors";
@@ -18,6 +18,16 @@ export async function realPath(path: string): Promise<string> {
   }
 }
 
+/**
+ * A path as the terminal shows it: from the current folder, or in full when getting
+ * there would climb out of it (`../..`) or change drives.
+ */
+export function displayPath(path: string): string {
+  const rel = relative(process.cwd(), path);
+  if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return resolve(path);
+  return rel || ".";
+}
+
 export interface ResolvedFile {
   filePath: string;
   relativePath: string;
@@ -25,7 +35,7 @@ export interface ResolvedFile {
 
 export interface FoundFiles {
   files: ResolvedFile[];
-  /** Named paths that don't exist and folders that can't be read, in argument order. */
+  /** Named paths that don't exist and folders that can't be read, in argument order, in full. */
   failures: FileFailure[];
 }
 
@@ -52,12 +62,13 @@ const NOT_FOUND = new Set(["ENOENT", "ENOTDIR", "ELOOP"]);
  * Walks `dir`. Messages name it `shown`, as the user would type it: the argument
  * joined with the path below it. `realDir` is its real path, derived from the input
  * folder's real path and the relative path, so no syscall is needed per folder. A
- * folder that can't be read is a failure, and the walk carries on elsewhere.
+ * folder that can't be read is a failure under its full path, and the walk carries on
+ * elsewhere.
  */
 async function walkDir(dir: string, shown: string, realDir: string, walk: Walk): Promise<void> {
   const entries = await readdir(dir, { withFileTypes: true }).catch(
     (err: NodeJS.ErrnoException) => {
-      walk.failures.push({ path: shown, message: `can't read this folder (${err.code})` });
+      walk.failures.push({ path: dir, message: `can't read this folder (${err.code})` });
       return [];
     },
   );
@@ -114,7 +125,7 @@ export async function resolveFiles(
     const absPath = resolve(input);
     const info = await stat(absPath).catch((err: NodeJS.ErrnoException) => {
       const message = NOT_FOUND.has(err.code ?? "") ? "not found" : `can't read it (${err.code})`;
-      failures.push({ path: input, message });
+      failures.push({ path: absPath, message });
       return null;
     });
     if (!info) continue;
@@ -140,7 +151,7 @@ export async function resolveFiles(
   }
 
   if (found.size === 0) {
-    for (const f of failures) warn(`tinify: ${f.path}: ${f.message}`);
+    for (const f of failures) warn(`tinify: ${displayPath(f.path)}: ${f.message}`);
     throw new CliError("no valid image files found");
   }
   return { files: [...found.values()], failures };

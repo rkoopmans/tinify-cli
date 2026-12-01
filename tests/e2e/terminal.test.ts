@@ -20,6 +20,10 @@ const lastRedraw = (out: string) => out.lastIndexOf("\x1b[1G\x1b[J");
 /** The bar's own glyph: clack.log lines and result lines never print it. */
 const BAR = "━";
 
+// Tests that check how an image is named pass it as a person types it, from the sandbox:
+// the terminal shows paths from the current folder, and on macOS the sandbox's absolute
+// path (under the /var symlink) doesn't start with that folder's real path.
+
 describe.skipIf(IS_WINDOWS)("terminal UI", () => {
   describe.each(BUILDS)("%s", (build) => {
     const e = useE2E(build);
@@ -52,10 +56,27 @@ describe.skipIf(IS_WINDOWS)("terminal UI", () => {
       }
     });
 
+    test("a.png and b.png in two folders: results and errors name each image's folder", async () => {
+      const s = e().sandbox();
+      for (const site of ["site1", "site2"]) {
+        writeImage(s.path(site, "a.png"));
+        writeImage(s.path(site, "b.png"));
+      }
+      e().api.fail("upload", "b.png", { status: 415 }, "every");
+      const t = s.terminal(["site1", "site2"]);
+      await t.ended();
+      const out = t.output();
+      for (const site of ["site1", "site2"]) {
+        expect(out).toContain(`${join(site, "a.png")}  `); // its result line
+        expect(out).toContain(`${join(site, "b.png")}: File type is not supported`);
+      }
+    });
+
     test("--verbose shows no progress bar; its lines print as they happen", async () => {
       const s = e().sandbox();
       const hold = e().api.hold("a.png");
-      const t = s.terminal([writeImage(s.path("a.png")), "--verbose"]);
+      writeImage(s.path("a.png"));
+      const t = s.terminal(["a.png", "--verbose"]);
       try {
         await t.waitFor("Uploading a.png"); // while a.png's upload is held
         await hold.arrived;
@@ -86,14 +107,15 @@ describe.skipIf(IS_WINDOWS)("terminal UI", () => {
 
     test("result lines: converted, not smaller, and a dry run into --output", async () => {
       const s = e().sandbox();
-      const converted = s.terminal([writeImage(s.path("a.png")), "--convert=webp"]);
+      writeImage(s.path("a.png"));
+      const converted = s.terminal(["a.png", "--convert=webp"]);
       await converted.ended();
       expect(converted.output()).toContain("a.png → a.webp");
       e().api.shape("c.png", { larger: true });
       const same = s.terminal([writeImage(s.path("c.png"))]);
       await same.ended();
       expect(same.output()).toContain("already as small as Tinify makes it");
-      const dry = s.terminal([s.path("a.png"), "--output=out", "--dry-run"]);
+      const dry = s.terminal(["a.png", "--output=out", "--dry-run"]);
       await dry.ended();
       expect(dry.output()).toContain(`a.png → ${join("out", "a.png")}`);
     });
