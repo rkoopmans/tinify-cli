@@ -131,7 +131,13 @@ export async function resolveFiles(
     if (!info) continue;
 
     if (info.isDirectory()) {
-      const realInput = await realPath(absPath);
+      // Bun's realpath on macOS fails on a folder it can't read (EACCES), where a walk
+      // would fail on it too: either way, only this folder fails.
+      const realInput = await realPath(absPath).catch((err: NodeJS.ErrnoException) => {
+        failures.push({ path: absPath, message: `can't read this folder (${err.code})` });
+        return undefined;
+      });
+      if (realInput === undefined) continue;
       if (skipRealDir !== undefined && realInput === skipRealDir) {
         warn(`tinify: skipping ${input}: it's the --output folder`);
         continue;
