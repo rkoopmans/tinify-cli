@@ -5,7 +5,7 @@ import { clackMock, IS_WINDOWS, resetClackMock, silenceConsole } from "./helpers
 
 mock.module("@clack/prompts", () => clackMock);
 
-import type { CompressResult, FileFailure } from "../src/compress";
+import type { CompressResult, FileFailure, SkippedFile, SkipReason } from "../src/compress";
 import { CliError } from "../src/errors";
 import { parseOutputTarget } from "../src/output";
 import { createUI, formatResultLine, isTTY, summaryMessage } from "../src/ui";
@@ -359,6 +359,11 @@ describe("JSON mode", () => {
     createUI("json", { progress: true }).error("something broke");
     expect(consoleSpy.error.mock.calls).toEqual([["something broke"]]);
   });
+
+  test("warn goes to stderr", () => {
+    createUI("json", { progress: true }).warn("careful");
+    expect(consoleSpy.error).toHaveBeenCalledWith("careful");
+  });
 });
 
 /** The progress bar's own signal listener, and one registered before the bar (tinify's). */
@@ -597,6 +602,84 @@ describe("TUI mode", () => {
     expect(clackMock.log.info).not.toHaveBeenCalled();
   });
 
+  test("a skip advances the bar and prints no line of its own", () => {
+    const ui = createUI("tui", { progress: true });
+    ui.start(1);
+    ui.onFileSkipped(skipOf(here("a.png"), "result-exists"));
+    expect(bar.advance).toHaveBeenCalledWith(1, "a.png");
+    for (const fn of Object.values(clackMock.log)) expect(fn).not.toHaveBeenCalled();
+  });
+
+  test("an ambiguous pair warns once, after the bar stops", async () => {
+    const ui = createUI("tui", { progress: true });
+    ui.start(2);
+    const a = skipOf(here("a.png"), "ambiguous", { of: here("a.webp") });
+    const b = skipOf(here("a.webp"), "ambiguous", { of: here("a.png") });
+    ui.onFileSkipped(a);
+    ui.onFileSkipped(b);
+    expect(clackMock.log.warn).not.toHaveBeenCalled();
+    await ui.finish({ results: [], failures: [], skipped: [a, b] }, { output: inPlace });
+    expect(clackMock.log.warn).toHaveBeenCalledTimes(1);
+    expect(clackMock.log.warn).toHaveBeenCalledWith(
+      "tinify: a.png and a.webp: skipped as ambiguous: under --convert=best either could be the other's result. Delete the one that is, or rename one.",
+    );
+    expect(bar.stop.mock.invocationCallOrder[0]).toBeLessThan(
+      clackMock.log.warn.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  test("--no-progress: the ambiguous warning prints at once", () => {
+    createUI("tui", { progress: false }).onFileSkipped(
+      skipOf(here("a.png"), "ambiguous", { of: here("a.webp") }),
+    );
+    expect(clackMock.log.warn).toHaveBeenCalledTimes(1);
+  });
+
+  test("held errors and warnings print in the order they came", async () => {
+    const ui = createUI("tui", { progress: true });
+    ui.start(2);
+    ui.warn("first");
+    ui.onFileError("bad.png", new Error("boom"));
+    await ui.finish({ results: [], failures: [failureOf("bad.png")] }, { output: inPlace });
+    expect(clackMock.log.warn.mock.invocationCallOrder[0]).toBeLessThan(
+      clackMock.log.error.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  test("finish counts skips per reason, after the compressed line", async () => {
+    const skipped = [
+      skipOf(here("a.png"), "already-compressed"),
+      skipOf(here("b.png"), "already-compressed"),
+      skipOf(here("c.png"), "result-exists"),
+      skipOf(here("d.png"), "result-of-input", { of: here("x.png") }),
+    ];
+    await createUI("tui", { progress: false }).finish(
+      { results: [makeResult()], failures: [], skipped },
+      { output: inPlace },
+    );
+    const success = clackMock.log.success.mock.invocationCallOrder[0]!;
+    const after = (clackMock.log.info.mock.calls as unknown[][]).filter(
+      (_, i) => clackMock.log.info.mock.invocationCallOrder[i]! > success,
+    );
+    expect(after).toEqual([
+      ["2 skipped: already compressed (--recompress to redo)"],
+      ["1 skipped: result already exists (delete it to redo)"],
+      ["1 skipped: the result of another image"],
+    ]);
+  });
+
+  test.each([
+    [1, "1 image skipped, nothing to compress"],
+    [3, "3 images skipped, nothing to compress"],
+  ])("only skips (%p): says so instead of 0 images compressed", async (n, line) => {
+    const skipped = Array.from({ length: n }, (_, i) => skipOf(here(`${i}.png`), "result-exists"));
+    await createUI("tui", { progress: false }).finish(
+      { results: [], failures: [], skipped },
+      { output: inPlace },
+    );
+    expect(clackMock.log.success).toHaveBeenCalledWith(line);
+  });
+
   test("dry run → summary as a step, not a success", () => {
     createUI("tui", { progress: false }).finish(
       { results: [makeResult({ output: NO_OUTPUT })], failures: [] },
@@ -617,6 +700,10 @@ describe("TUI mode", () => {
     errSpy.mockRestore();
   });
 });
+
+function skipOf(path: string, reason: SkipReason, extra: Partial<SkippedFile> = {}): SkippedFile {
+  return { path, outputPath: path, reason, ...extra };
+}
 
 function failureOf(path: string): FileFailure {
   return { path, message: "boom" };

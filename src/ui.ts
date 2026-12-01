@@ -3,7 +3,13 @@ import { basename } from "node:path";
 import * as clack from "@clack/prompts";
 
 import { formatBytes } from "./bytes";
-import type { CompressOptions, CompressResult, CompressSummary, SkippedFile } from "./compress";
+import type {
+  CompressOptions,
+  CompressResult,
+  CompressSummary,
+  SkippedFile,
+  SkipReason,
+} from "./compress";
 import { CliError } from "./errors";
 import { displayPath } from "./files";
 import { writeAll } from "./write-file";
@@ -159,11 +165,23 @@ function withoutBarStopHandling(start: () => void): void {
   }
 }
 
+const SKIP_SUMMARY: [SkipReason, string][] = [
+  ["already-compressed", "already compressed (--recompress to redo)"],
+  ["result-exists", "result already exists (delete it to redo)"],
+  ["result-of-input", "the result of another image"],
+  ["ambiguous", "ambiguous (see the warnings above)"],
+];
+
 function createTuiUI(showProgress: boolean, isVerbose: boolean): UI {
   let bar: ReturnType<typeof clack.progress> | null = null;
-  // Error lines printed while the bar draws would land inside it, and its next frame
-  // would draw over them: they wait until it stops.
-  const held: string[] = [];
+  // Error and warning lines printed while the bar draws would land inside it, and its
+  // next frame would draw over them: they wait until it stops.
+  const held: { level: "error" | "warn"; line: string }[] = [];
+  const hold = (level: "error" | "warn", line: string) => {
+    if (bar) held.push({ level, line });
+    else clack.log[level](line);
+  };
+  const warnedPairs = new Set<string>();
 
   return {
     start(fileCount) {
@@ -179,22 +197,27 @@ function createTuiUI(showProgress: boolean, isVerbose: boolean): UI {
     onFileError(filePath, err) {
       const shown = displayPath(filePath);
       const line = `tinify: ${shown}: ${err.message}`;
-      if (bar) {
-        bar.advance(1, shown);
-        held.push(line);
-      } else {
-        clack.log.error(line);
-      }
+      bar?.advance(1, shown);
+      hold("error", line);
     },
     onFileSkipped(skip) {
       bar?.advance(1, displayPath(skip.path));
+      if (skip.reason !== "ambiguous" || skip.of === undefined) return;
+      // Both images of the pair are skipped: warn once, for the first.
+      const key = [skip.path, skip.of].toSorted().join("\0");
+      if (warnedPairs.has(key)) return;
+      warnedPairs.add(key);
+      hold(
+        "warn",
+        `tinify: ${displayPath(skip.path)} and ${displayPath(skip.of)}: skipped as ambiguous: under --convert=best either could be the other's result. Delete the one that is, or rename one.`,
+      );
     },
-    async finish({ results, failures, stopped }, options) {
+    async finish({ results, failures, skipped = [], stopped }, options) {
       if (bar) {
         bar.stop();
         bar = null;
       }
-      for (const line of held.splice(0)) clack.log.error(line);
+      for (const { level, line } of held.splice(0)) clack.log[level](line);
       if (stopped) clack.log.error(stopMessage(stopped));
 
       let saved = 0;
@@ -206,9 +229,17 @@ function createTuiUI(showProgress: boolean, isVerbose: boolean): UI {
         clack.log.info(results.map((r) => formatResultLine(r, options)).join("\n"));
       }
 
-      const msg = summaryMessage(results.length, options, saved);
+      const onlySkips =
+        !options.dryRun && results.length === 0 && failures.length === 0 && skipped.length > 0;
+      const msg = onlySkips
+        ? `${skipped.length} ${skipped.length === 1 ? "image" : "images"} skipped, nothing to compress`
+        : summaryMessage(results.length, options, saved);
       if (options.dryRun) clack.log.step(msg);
       else clack.log.success(msg);
+      for (const [reason, text] of SKIP_SUMMARY) {
+        const n = skipped.filter((s) => s.reason === reason).length;
+        if (n > 0) clack.log.info(`${n} skipped: ${text}`);
+      }
       if (failures.length > 0) {
         clack.log.warn(`${failures.length} file${failures.length === 1 ? "" : "s"} failed`);
       }
