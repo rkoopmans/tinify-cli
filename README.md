@@ -176,7 +176,7 @@ Two rules decide what counts as an earlier result:
 
 `--convert` replaces the extension, so two files whose names differ only by extension collide: `pic.avif` and `pic.jxl` both want to become `pic.webp`. The same happens with `--output` when two inputs share a name, such as `a/logo.png` and `b/logo.png`. `tinify` refuses to overwrite the first result, reports the second as a failure, and exits `1`. Rename one of them, or process them in separate runs.
 
-Skips and collisions are all caught before the image is uploaded, so they cost no credit, `--convert=best` included. Uploads to S3 are not checked, so they replace whatever is at that key.
+Existing results and name collisions are caught before the image is uploaded, so they cost no credit, `--convert=best` included. The one exception is under `--convert=best`: two inputs that turn out to want the same result are only caught after their uploads, so those credits are spent. Uploads to S3 are not checked, so they replace whatever is at that key.
 
 ### Convert a whole folder into a new one
 
@@ -229,7 +229,7 @@ tinify ./photos --convert=webp --resize=1200x --output=./web
 
 ## Running tinify again
 
-Run `tinify` again on the same images and it skips what it already did, before any upload. An image whose result is already there is skipped (see [Existing files and name collisions](#existing-files-and-name-collisions)). An image tinify compressed in place, or whose result you deleted, is recognised by a record:
+Run `tinify` again on the same images and it skips what it already did, before any upload. An image whose result is already there is skipped (see [Existing files and name collisions](#existing-files-and-name-collisions)). An image tinify compressed in place is recognised by a record:
 
 `~/.config/tinify/compressed` (in your user profile folder on Windows) holds one line per image tinify wrote: the settings (`--resize`, `--convert`) and the SHA-256 of the image. It belongs to the machine, only grows (about 70 bytes per image), and isn't used for S3 output. A dry run reads it and writes nothing.
 
@@ -282,7 +282,7 @@ Force it in a terminal with `--json`.
 
 The shape is always an object with a `results` array. `failures` is present only if something failed, `skipped` only if something was skipped, `log` only with `--verbose`, and `dryRun` only with `--dry-run` — so `.results[]` is safe to pipe unconditionally. A result's or a failure's `path` is the image's full path, so `b.png` in two folders is two different paths.
 
-Each entry of `skipped` has the image's full `path`, an `outputPath` (the existing result, the image itself when compressed in place, or the copy with `--output`), and a `reason`: `already-compressed`, `result-exists`, `result-of-input` or `ambiguous`. The last two also have `of`, the path of the other image. `results` and `skipped` together cover every image that has a file on disk; a skip never changes the exit code.
+Each entry of `skipped` has the image's full `path`, an `outputPath` (the existing result, the image itself when compressed in place, or the copy with `--output`; for `result-of-input` and `ambiguous` it is the image's own path), and a `reason`: `already-compressed`, `result-exists`, `result-of-input` or `ambiguous`. The last two also have `of`, the path of the other image. `results` and `skipped` together cover every image that has a file on disk; a skip never changes the exit code.
 
 A result has `unchanged: true` when Tinify couldn't make the image any smaller, so it was left as it is (with `--output`, copied there as it is). Its `output.size` then equals its `input.size`.
 
