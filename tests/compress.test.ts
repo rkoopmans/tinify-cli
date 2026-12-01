@@ -1483,6 +1483,7 @@ describe("stopping", () => {
       [photo],
       opts({ output: out, signal: controller.signal, record: recorded }),
     );
+    expect(controller.signal.aborted).toBe(true);
     expect(readFileSync(join(out, "photo.png"))).toEqual(readFileSync(photo.filePath));
     expect(summary.skipped?.map((s) => s.reason)).toEqual(["already-compressed"]);
     expect(summary.failures).toEqual([]);
