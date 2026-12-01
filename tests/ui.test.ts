@@ -277,6 +277,21 @@ describe("JSON mode", () => {
     expect(printed()).toEqual({ results: [], failures: [failure, skipped] });
   });
 
+  test("skipped is printed after results, only when something was skipped", async () => {
+    const skip = {
+      path: "/abs/a.png",
+      outputPath: "/abs/out/a.png",
+      reason: "result-exists" as const,
+    };
+    await createUI("json", { progress: true }).finish(
+      { results: [], failures: [], skipped: [skip] },
+      { output: inPlace },
+    );
+    const json = printed();
+    expect(json).toEqual({ results: [], skipped: [skip] });
+    expect(Object.keys(json)).toEqual(["results", "skipped"]);
+  });
+
   test("--verbose adds the log, only when there is one", async () => {
     const ui = createUI("json", { progress: true, verbose: true });
     ui.verbose("uploading foo");
@@ -476,13 +491,19 @@ describe("TUI mode", () => {
     expect(clackMock.progress).not.toHaveBeenCalled();
   });
 
-  test("completed and failed files both advance the bar, named from the current folder", () => {
+  test("completed, failed and skipped files all advance the bar, named from the current folder", () => {
     const ui = createUI("tui", { progress: true });
-    ui.start(2);
+    ui.start(3);
     ui.onFileComplete(makeResult({ relativePath: "a.png", path: here("site1", "a.png") }));
     ui.onFileError(here("site2", "b.png"), new Error("boom"));
+    ui.onFileSkipped({
+      path: here("site3", "c.png"),
+      outputPath: here("site3", "c.webp"),
+      reason: "result-exists",
+    });
     expect(bar.advance).toHaveBeenCalledWith(1, join("site1", "a.png"));
     expect(bar.advance).toHaveBeenCalledWith(1, join("site2", "b.png"));
+    expect(bar.advance).toHaveBeenCalledWith(1, join("site3", "c.png"));
   });
 
   test("a file error while the bar is shown is printed after the bar stops", async () => {

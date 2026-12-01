@@ -24,8 +24,9 @@ export class FolderNotWritableError extends Error {
 }
 
 /**
- * A result would replace a file other than its own input: another input, or a file
- * that was already there. tinify never does that; the input is skipped instead.
+ * A result would replace a file other than its own input: one that appeared during the
+ * upload, or, with --convert=best, one found once the format is known. tinify never
+ * does that; the image fails instead.
  */
 export class OutputExistsError extends Error {
   constructor(output: string) {
@@ -34,7 +35,21 @@ export class OutputExistsError extends Error {
   }
 }
 
-/** Two inputs would write the same result. The second is skipped. */
+/**
+ * A result would replace `input`, another input of the run. Found while planning, before
+ * any upload, both images are skipped; found after a --convert=best upload, it fails.
+ */
+export class OutputIsInputError extends OutputExistsError {
+  constructor(
+    output: string,
+    readonly input: string,
+  ) {
+    super(output);
+    this.name = "OutputIsInputError";
+  }
+}
+
+/** Two inputs would write the same result. The second fails. */
 export class OutputCollisionError extends Error {
   constructor(output: string, owner: string) {
     super(`output collision: ${output} is also the output of ${owner}; refusing to overwrite it`);

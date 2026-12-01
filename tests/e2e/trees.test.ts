@@ -236,8 +236,9 @@ describe.each(BUILDS)("%s", (build) => {
     const out = `--output=${join(photos, "min")}`;
     checkedRun(await s.tinify([photos, out]), { codes: [0] });
     const afterFirst = uploads();
-    // The --output folder isn't walked; the first run's results are refused, not replaced.
-    checkedRun(await s.tinify([photos, out]), { codes: [1], known: /already exists/ });
+    // The --output folder isn't walked; the first run's results are skipped, not replaced.
+    const second = checkedRun(await s.tinify([photos, out]), { codes: [0] });
+    expect(second.skipped?.map((skip) => skip.reason)).toEqual(["result-exists", "result-exists"]);
     expect(uploads()).toBe(afterFirst);
     expect(existsSync(join(photos, "min", "min"))).toBe(false);
   });
@@ -256,7 +257,8 @@ describe.each(BUILDS)("%s", (build) => {
       .map((name) => join(photos, name));
     const second = await s.tinify([...glob, `--output=${out}`]);
     expect(second.stderr).toContain(`skipping ${out}: it's the --output folder`);
-    checkedRun(second, { codes: [1], known: /already exists/ });
+    const report = checkedRun(second, { codes: [0] });
+    expect(report.skipped?.map((skip) => skip.reason)).toEqual(["result-exists", "result-exists"]);
     expect(uploads()).toBe(uploadsBefore);
     expect(snapshot(out)).toEqual(before);
   });

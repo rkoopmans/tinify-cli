@@ -195,75 +195,113 @@ describe("output collisions", () => {
 });
 
 describe("only the input itself is ever replaced", () => {
-  test("--convert next to an existing file: refused before the upload, the file kept", async () => {
+  test("--convert next to an existing file: skipped before the upload, the file kept", async () => {
     const photo = imageFile(dir, "photo.png");
     writeFileSync(join(dir, "photo.webp"), "keep me");
 
-    const { results, failures } = await compressFiles([photo], opts({ convert: "webp" }));
+    const { results, failures, skipped } = await compressFiles([photo], opts({ convert: "webp" }));
 
     expect(t.default.fromFile).not.toHaveBeenCalled();
     expect(results).toEqual([]);
-    expect(failures).toEqual([
+    expect(failures).toEqual([]);
+    expect(skipped).toEqual([
       {
         path: join(dir, "photo.png"),
-        message: `${join(dir, "photo.webp")} already exists; refusing to overwrite it`,
+        outputPath: join(dir, "photo.webp"),
+        reason: "result-exists",
       },
     ]);
     expect(readFileSync(join(dir, "photo.webp"), "utf-8")).toBe("keep me");
   });
 
+  test("a skip is logged with --verbose, naming the image and its result", async () => {
+    const photo = imageFile(dir, "photo.png");
+    writeFileSync(join(dir, "photo.webp"), "earlier");
+    await compressFiles([photo], opts({ convert: "webp" }));
+    expect(ui.onFileSkipped).toHaveBeenCalledTimes(1);
+    expect(ui.verbose).toHaveBeenCalledWith(
+      `skipping ${photo.filePath}: its result ${join(dir, "photo.webp")} already exists`,
+    );
+  });
+
   test.each([
     ["logo.png", "logo.webp"],
     ["logo.webp", "logo.png"],
-  ])(
-    "inputs %s and %s, --convert=webp: logo.png is refused, the input logo.webp isn't replaced by it",
-    async (first, second) => {
-      const files = [imageFile(dir, first), imageFile(dir, second)];
-      const webp = join(dir, "logo.webp");
+  ])("inputs %s and %s, --convert=webp: both skipped, nothing uploaded", async (first, second) => {
+    const files = [imageFile(dir, first), imageFile(dir, second)];
+    const webp = join(dir, "logo.webp");
 
-      const { results, failures } = await compressFiles(files, opts({ convert: "webp" }));
+    const { results, failures, skipped } = await compressFiles(files, opts({ convert: "webp" }));
 
-      expect(t.default.fromFile).toHaveBeenCalledTimes(1);
-      expect(t.default.fromFile).toHaveBeenCalledWith(webp);
-      expect(results.map((r) => r.relativePath)).toEqual(["logo.webp"]);
-      expect(failures).toEqual([
-        {
-          path: join(dir, "logo.png"),
-          message: `${webp} already exists; refusing to overwrite it`,
-        },
-      ]);
-    },
-  );
+    expect(t.default.fromFile).not.toHaveBeenCalled();
+    expect(results).toEqual([]);
+    expect(failures).toEqual([]);
+    expect(skipped).toHaveLength(2);
+    expect(skipped).toContainEqual({
+      path: join(dir, "logo.png"),
+      outputPath: webp,
+      reason: "result-exists",
+    });
+    expect(skipped).toContainEqual({
+      path: webp,
+      outputPath: webp,
+      reason: "result-of-input",
+      of: join(dir, "logo.png"),
+    });
+  });
 
-  test("--output into a folder that already holds the result: refused before the upload", async () => {
+  test("an input that is the result of two others is skipped once, as the first one's", async () => {
+    const files = ["a.png", "a.webp", "a.jpg"].map((n) => imageFile(dir, n));
+    const webp = join(dir, "a.webp");
+
+    const { failures, skipped } = await compressFiles(files, opts({ convert: "webp" }));
+
+    expect(t.default.fromFile).not.toHaveBeenCalled();
+    expect(failures).toEqual([]);
+    expect(skipped).toEqual([
+      { path: join(dir, "a.png"), outputPath: webp, reason: "result-exists" },
+      { path: webp, outputPath: webp, reason: "result-of-input", of: join(dir, "a.png") },
+      { path: join(dir, "a.jpg"), outputPath: webp, reason: "result-exists" },
+    ]);
+    expect(ui.onFileSkipped).toHaveBeenCalledTimes(3);
+    expect(ui.verbose).toHaveBeenCalledWith(
+      `skipping ${webp}: it's ${join(dir, "a.png")}'s result`,
+    );
+  });
+
+  test("--output into a folder that already holds the result: skipped before the upload", async () => {
     const photo = imageFile(join(dir, "in"), "photo.png");
     const out = join(dir, "out");
     mkdirSync(out);
     writeFileSync(join(out, "photo.png"), "keep me");
 
-    const { failures } = await compressFiles([photo], opts({ output: out }));
+    const { failures, skipped } = await compressFiles([photo], opts({ output: out }));
 
     expect(t.default.fromFile).not.toHaveBeenCalled();
-    expect(failures[0]!.message).toContain("already exists; refusing to overwrite it");
+    expect(failures).toEqual([]);
+    expect(skipped).toEqual([
+      { path: photo.filePath, outputPath: join(out, "photo.png"), reason: "result-exists" },
+    ]);
     expect(readFileSync(join(out, "photo.png"), "utf-8")).toBe("keep me");
   });
 
   test.each([false, true])(
-    "--convert next to a dangling symlink: refused before the upload (dry run: %p)",
+    "--convert next to a dangling symlink: skipped before the upload (dry run: %p)",
     async (dryRun) => {
       const photo = imageFile(dir, "photo.png");
       const webp = join(dir, "photo.webp");
       symlinkSync(join(dir, "gone.webp"), webp, "file");
 
-      const { results, failures } = await compressFiles([photo], opts({ convert: "webp", dryRun }));
+      const { results, failures, skipped } = await compressFiles(
+        [photo],
+        opts({ convert: "webp", dryRun }),
+      );
 
       expect(t.default.fromFile).not.toHaveBeenCalled();
       expect(results).toEqual([]);
-      expect(failures).toEqual([
-        {
-          path: join(dir, "photo.png"),
-          message: `${webp} already exists; refusing to overwrite it`,
-        },
+      expect(failures).toEqual([]);
+      expect(skipped).toEqual([
+        { path: join(dir, "photo.png"), outputPath: webp, reason: "result-exists" },
       ]);
       expect(lstatSync(webp).isSymbolicLink()).toBe(true);
     },
@@ -285,14 +323,12 @@ describe("only the input itself is ever replaced", () => {
       return info;
     }) as typeof realStat);
     try {
-      const { failures } = await compressFiles([photo], opts({ output: out }));
+      const { failures, skipped } = await compressFiles([photo], opts({ output: out }));
 
       expect(t.default.fromFile).not.toHaveBeenCalled();
-      expect(failures).toEqual([
-        {
-          path: photo.filePath,
-          message: `${join(out, "photo.png")} already exists; refusing to overwrite it`,
-        },
+      expect(failures).toEqual([]);
+      expect(skipped).toEqual([
+        { path: photo.filePath, outputPath: join(out, "photo.png"), reason: "result-exists" },
       ]);
       expect(readFileSync(join(out, "photo.png"), "utf-8")).toBe("keep me");
     } finally {
@@ -489,15 +525,18 @@ describe("writing the result", () => {
   );
 
   test.skipIf(!caseInsensitive)(
-    "Photo.png and photo.jpg to webp on a case-insensitive disk: one result, one 'already exists'",
+    "Photo.png and photo.jpg to webp on a case-insensitive disk: one result, the other refused or skipped",
     async () => {
       const files = [imageFile(dir, "Photo.png"), imageFile(dir, "photo.jpg")];
 
-      const { results, failures } = await compressFiles(files, opts({ convert: "webp" }));
+      const { results, failures, skipped } = await compressFiles(files, opts({ convert: "webp" }));
 
       expect(results).toHaveLength(1);
-      expect(failures).toHaveLength(1);
-      expect(failures[0]!.message).toContain("already exists; refusing to overwrite it");
+      // Refused if the first result appeared during its upload, skipped if before it.
+      expect(failures.length + (skipped?.length ?? 0)).toBe(1);
+      for (const failure of failures) {
+        expect(failure.message).toContain("already exists; refusing to overwrite it");
+      }
     },
   );
 });
@@ -674,17 +713,15 @@ describe("dry run", () => {
     mkdirSync(out);
     writeFileSync(join(out, "photo.png"), "taken");
 
-    const { results, failures } = await compressFiles(
+    const { results, failures, skipped } = await compressFiles(
       [imageFile(dir, "photo.png")],
       opts({ dryRun: true, output: out }),
     );
 
     expect(results).toEqual([]);
-    expect(failures).toEqual([
-      {
-        path: join(dir, "photo.png"),
-        message: `${join(out, "photo.png")} already exists; refusing to overwrite it`,
-      },
+    expect(failures).toEqual([]);
+    expect(skipped).toEqual([
+      { path: join(dir, "photo.png"), outputPath: join(out, "photo.png"), reason: "result-exists" },
     ]);
     expect(readdirSync(out)).toEqual(["photo.png"]);
     expect(t.default.fromFile).not.toHaveBeenCalled();
@@ -1202,6 +1239,26 @@ describe("stopping", () => {
     expect(summary.stopped).toEqual({ reason: "interrupted", notProcessed: 1 });
   });
 
+  test("an image skipped before an abort is skipped, not 'not processed'", async () => {
+    const a = imageFile(dir, "a.png");
+    writeFileSync(join(dir, "a.webp"), "earlier");
+    const b = imageFile(dir, "b.png");
+    const releaseUploads = holdUploads("b.png");
+    const run = compressFiles([a, b], opts({ convert: "webp", signal: controller.signal }));
+    await uploadStarted("b.png");
+    while ((ui.onFileSkipped as Mock<() => void>).mock.calls.length === 0) await Bun.sleep(1);
+    controller.abort();
+    const summary = await run;
+    await releaseUploads();
+    expect(summary.skipped).toEqual([
+      { path: a.filePath, outputPath: join(dir, "a.webp"), reason: "result-exists" },
+    ]);
+    expect(summary.failures).toEqual([
+      { path: b.filePath, message: "not processed: interrupted during its upload" },
+    ]);
+    expect(summary.stopped).toEqual({ reason: "interrupted", notProcessed: 1 });
+  });
+
   test("aborted before the run: nothing is uploaded, every image is not processed", async () => {
     const files = ["a.png", "b.png"].map((n) => imageFile(dir, n));
     const stat = spyOn(fsp, "stat");
@@ -1343,14 +1400,18 @@ describe("stopping", () => {
 });
 
 describe("UI calls", () => {
-  test("start, onFileComplete, then finish with results, failures and options", async () => {
+  test("start, onFileComplete, then finish with results, failures, skips and options", async () => {
     const options = opts({ convert: "webp" });
     await compressFiles([imageFile(dir, "photo.png")], options);
 
     expect(ui.start).toHaveBeenCalledWith(1);
     expect(ui.onFileComplete).toHaveBeenCalledTimes(1);
     expect(ui.finish).toHaveBeenCalledWith(
-      { results: [expect.objectContaining({ relativePath: "photo.png" })], failures: [] },
+      {
+        results: [expect.objectContaining({ relativePath: "photo.png" })],
+        failures: [],
+        skipped: [],
+      },
       options,
     );
   });

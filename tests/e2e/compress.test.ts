@@ -284,14 +284,16 @@ describe.each(BUILDS)("%s", (build) => {
       expect(readFileSync(s.path("out"), "utf8")).toBe("keep me");
     });
 
-    test("a different file at a result's path is refused, not replaced", async () => {
+    test("a different file at a result's path is skipped, not replaced", async () => {
       const s = e().sandbox();
       const a = writeImage(s.path("a.png"));
       writeImage(s.path("out", "a.png"), "png", "keep me");
       const kept = readFileSync(s.path("out", "a.png"));
       const { code, stdout } = await s.tinify([a, `--output=${s.path("out")}`]);
-      expect(code).toBe(1);
-      expect(parseReport(stdout).failures?.[0]?.message).toContain("already exists");
+      expect(code).toBe(0);
+      expect(parseReport(stdout).skipped).toEqual([
+        { path: a, outputPath: s.path("out", "a.png"), reason: "result-exists" },
+      ]);
       expect(uploads()).toBe(0);
       expect(readFileSync(s.path("out", "a.png"))).toEqual(kept);
     });
@@ -322,9 +324,10 @@ describe.each(BUILDS)("%s", (build) => {
         await Promise.race([Promise.all(holds.map((h) => h.arrived)), Bun.sleep(3000)]);
         for (const hold of holds) hold.release();
         // Fixed: the second is refused before its upload. Today it is refused when its new
-        // file can't be created, because the first result is there by then.
+        // file can't be created, because the first result is there by then, or skipped if
+        // that result was there before its upload.
         const report = checkedRun(await run, {
-          codes: [1],
+          codes: [0, 1],
           known: /output collision|already exists/,
         });
         return {
@@ -335,11 +338,11 @@ describe.each(BUILDS)("%s", (build) => {
         };
       });
 
-      test("a.png and A.jpg with --convert=webp: one is written, the other refused", () => {
+      test("a.png and A.jpg with --convert=webp: one is written, the other refused or skipped", () => {
         const v = setup.get();
         if (!v) return;
         expect(v.report.results).toHaveLength(1);
-        expect(v.report.failures).toHaveLength(1);
+        expect((v.report.failures?.length ?? 0) + (v.report.skipped?.length ?? 0)).toBe(1);
         // The file holds the result that was reported, not the other one.
         expect(v.onDisk).toMatchObject({
           id: v.report.results[0]?.relativePath,

@@ -5,7 +5,7 @@ import { dirname } from "node:path";
 import tinify from "tinify";
 
 import { formatBytes } from "./bytes";
-import { CliError, OutputCollisionError, OutputExistsError } from "./errors";
+import { CliError, OutputCollisionError, OutputExistsError, OutputIsInputError } from "./errors";
 import { displayPath, realPath, type ResolvedFile } from "./files";
 import { type ConvertFormat, convertMime, extensionFor, mimeForFile } from "./formats";
 import {
@@ -60,9 +60,26 @@ export interface FileFailure {
   message: string;
 }
 
+/** Why an image was left as it is, without an upload. */
+export type SkipReason = "already-compressed" | "result-exists" | "result-of-input" | "ambiguous";
+
+export interface SkippedFile {
+  path: string;
+  /**
+   * Where the image's result is: the existing file, the input itself in place, or the
+   * copy with --output.
+   */
+  outputPath: string;
+  reason: SkipReason;
+  /** The other input, for `result-of-input` and `ambiguous` only. */
+  of?: string;
+}
+
 export interface CompressSummary {
   results: CompressResult[];
   failures: FileFailure[];
+  /** Images left as they are, in input order. compressFiles always sets it. */
+  skipped?: SkippedFile[];
   /** Set when the run stopped with images left: why, and how many weren't processed. */
   stopped?: { reason: string; notProcessed: number };
 }
@@ -147,30 +164,34 @@ async function checkOutputDir(dir: string, dryRun: boolean): Promise<void> {
 }
 
 /**
- * Where a local result goes, refusing what would fail after the upload was paid for:
- * "in-place" when outputPath is the input itself (it must be writable), "new" when
- * nothing is there yet (its folder must take a new file). Another file there is
- * refused. The input is recognised by its real path, not its inode number: those lose
- * precision in JS above 2^53, so two files could compare equal. Only a missing path
- * counts as nothing there: a symlink to nothing is something, which "wx" would refuse
- * after the upload. Any other error, such as ENAMETOOLONG, is thrown.
+ * What is at a local result's path: "in-place" when it is the input itself, "new" when
+ * nothing is there yet, "exists" when something else is. The input is recognised by its
+ * real path, not its inode number: those lose precision in JS above 2^53, so two files
+ * could compare equal. Only a missing path counts as nothing there: a symlink to
+ * nothing, or a folder, is something, which "wx" would refuse after the upload. Any
+ * other error, such as ENAMETOOLONG, is thrown.
  */
-async function checkDestination(
+async function findDestination(
   outputPath: string,
   inputPath: string,
-): Promise<"in-place" | "new"> {
+): Promise<"in-place" | "new" | "exists"> {
   let existing: string;
   try {
     existing = await realPath(outputPath);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
-    if (await lstat(outputPath).catch(ignoreMissing)) throw new OutputExistsError(outputPath);
-    await checkFolderWritable(dirname(outputPath));
-    return "new";
+    return (await lstat(outputPath).catch(ignoreMissing)) ? "exists" : "new";
   }
-  if (existing !== (await realPath(inputPath))) throw new OutputExistsError(outputPath);
-  await checkFileWritable(outputPath);
-  return "in-place";
+  return existing === (await realPath(inputPath)) ? "in-place" : "exists";
+}
+
+/**
+ * Refuses a result that would fail its write, after the upload was paid for: in place,
+ * the input must be writable; a new file's folder must take it.
+ */
+async function checkWritable(destination: "in-place" | "new", outputPath: string): Promise<void> {
+  if (destination === "in-place") await checkFileWritable(outputPath);
+  else await checkFolderWritable(dirname(outputPath));
 }
 
 /** For a `.catch`: a missing path is undefined, any other error is thrown again. */
@@ -223,12 +244,27 @@ function toError(err: unknown): Error {
   return err instanceof Error ? err : new Error(String(err));
 }
 
+/** The --verbose line for a skip. An ambiguous one gets a warning instead. */
+function skipLine({ path, outputPath, reason, of }: SkippedFile): string | undefined {
+  const shown = displayPath(path);
+  switch (reason) {
+    case "already-compressed":
+      return `skipping ${shown}: already compressed (--recompress to redo)`;
+    case "result-exists":
+      return `skipping ${shown}: its result ${displayPath(outputPath)} already exists`;
+    case "result-of-input":
+      return `skipping ${shown}: it's ${displayPath(of ?? "")}'s result`;
+    case "ambiguous":
+      return undefined;
+  }
+}
+
 async function compressFile(
   job: Job,
   options: CompressOptions,
   claims: OutputClaims,
   s3?: S3Credentials,
-): Promise<CompressResult> {
+): Promise<{ result: CompressResult } | { skip: SkippedFile }> {
   const { file } = job;
   const { filePath, relativePath } = file;
   const shown = displayPath(filePath);
@@ -239,13 +275,20 @@ async function compressFile(
   const input = { size: stats.size, type: mimeForFile(filePath) };
 
   // Whatever would only fail the write, after the upload was paid for, fails now: a
-  // subfolder that can't be made, a result that would replace another file, or one
-  // that can't be written. A dry run makes the same checks, but creates nothing.
+  // subfolder that can't be made, or a result that can't be written. A result that is
+  // already there is skipped. A dry run makes the same checks, but creates nothing.
   if (target.kind === "dir" && !options.dryRun)
     await mkdir(dirname(resolveOutputPath(file, target)), { recursive: true });
   let destination: "in-place" | "new" | undefined;
   if (target.kind !== "s3") {
-    if (job.outputPath !== null) destination = await checkDestination(job.outputPath, filePath);
+    if (job.outputPath !== null) {
+      const found = await findDestination(job.outputPath, filePath);
+      if (found === "exists") {
+        return { skip: { path: filePath, outputPath: job.outputPath, reason: "result-exists" } };
+      }
+      await checkWritable(found, job.outputPath);
+      destination = found;
+    }
     // --convert=best: the file name is unknown, but its folder isn't.
     else await checkFolderWritable(dirname(resolveOutputPath(file, target)));
   }
@@ -255,7 +298,15 @@ async function compressFile(
 
   if (options.dryRun) {
     ui.verbose(`[dry-run] ${shown} (${formatBytes(input.size)})`);
-    return { input, output: NO_OUTPUT, path: filePath, outputPath: job.outputPath, relativePath };
+    return {
+      result: {
+        input,
+        output: NO_OUTPUT,
+        path: filePath,
+        outputPath: job.outputPath,
+        relativePath,
+      },
+    };
   }
 
   const t0 = performance.now();
@@ -290,11 +341,13 @@ async function compressFile(
     if (options.signal?.aborted) throw new InterruptedError();
     ui.verbose(`Completed ${shown} in ${Math.round(performance.now() - t0)}ms`);
     return {
-      input,
-      output: { size: null, type: null, width: dimension(width), height: dimension(height) },
-      path: filePath,
-      outputPath: s3Url(path),
-      relativePath,
+      result: {
+        input,
+        output: { size: null, type: null, width: dimension(width), height: dimension(height) },
+        path: filePath,
+        outputPath: s3Url(path),
+        relativePath,
+      },
     };
   }
 
@@ -308,7 +361,10 @@ async function compressFile(
     if (!ext) throw new Error("Tinify did not report the converted format");
     outputPath = resolveOutputPath(file, target, ext);
     claims.claim(outputPath, file);
-    destination = await checkDestination(outputPath, filePath);
+    const found = await findDestination(outputPath, filePath);
+    if (found === "exists") throw new OutputExistsError(outputPath);
+    await checkWritable(found, outputPath);
+    destination = found;
   }
 
   const data = await result.toBuffer();
@@ -338,17 +394,19 @@ async function compressFile(
     }
     ui.verbose(`Completed ${shown} in ${Math.round(performance.now() - t0)}ms`);
     return {
-      input,
-      output: {
-        size: input.size,
-        type: input.type,
-        width: dimension(width),
-        height: dimension(height),
+      result: {
+        input,
+        output: {
+          size: input.size,
+          type: input.type,
+          width: dimension(width),
+          height: dimension(height),
+        },
+        path: filePath,
+        outputPath,
+        relativePath,
+        unchanged: true,
       },
-      path: filePath,
-      outputPath,
-      relativePath,
-      unchanged: true,
     };
   }
   job.writing = true;
@@ -358,16 +416,18 @@ async function compressFile(
   ui.verbose(`Completed ${shown} in ${Math.round(performance.now() - t0)}ms`);
 
   return {
-    input,
-    output: {
-      size,
-      type: type ?? null,
-      width: dimension(width),
-      height: dimension(height),
+    result: {
+      input,
+      output: {
+        size,
+        type: type ?? null,
+        width: dimension(width),
+        height: dimension(height),
+      },
+      path: filePath,
+      outputPath,
+      relativePath,
     },
-    path: filePath,
-    outputPath,
-    relativePath,
   };
 }
 
@@ -390,9 +450,16 @@ export async function compressFiles(
 
   const done: Array<[number, CompressResult]> = [];
   const failed: Array<[number, FileFailure]> = [];
+  const skipped: Array<[number, SkippedFile]> = [];
   const fail = (index: number, file: ResolvedFile, err: Error) => {
     ui.onFileError(file.filePath, err);
     failed.push([index, { path: file.filePath, message: err.message }]);
+  };
+  const skip = (index: number, entry: SkippedFile) => {
+    ui.onFileSkipped(entry);
+    const line = skipLine(entry);
+    if (line !== undefined) ui.verbose(line);
+    skipped.push([index, entry]);
   };
 
   const inputFailures = options.inputFailures ?? [];
@@ -400,16 +467,40 @@ export async function compressFiles(
   for (const f of inputFailures) ui.onFileError(f.path, new Error(f.message));
 
   const claims = new OutputClaims(files);
-  const jobs: Job[] = [];
-  files.forEach((file, index) => {
+  const positions = new Map(files.map((file, index) => [file.filePath, index]));
+  // Inputs failed or skipped while planning: they get no job.
+  const settledEarly = new Set<number>();
+  const planned: Job[] = [];
+  for (const [index, file] of files.entries()) {
+    if (settledEarly.has(index)) continue;
     const outputPath = plannedOutputPath(file, options);
-    try {
-      if (outputPath !== null) claims.claim(outputPath, file);
-      jobs.push({ index, file, outputPath, uploading: false, writing: false });
-    } catch (err) {
-      fail(index, file, toError(err));
+    if (outputPath !== null) {
+      try {
+        claims.claim(outputPath, file);
+      } catch (err) {
+        settledEarly.add(index);
+        if (err instanceof OutputIsInputError) {
+          // Its result is another input, which an earlier run made: neither is compressed.
+          skip(index, { path: file.filePath, outputPath, reason: "result-exists" });
+          const other = positions.get(err.input);
+          if (other !== undefined && !settledEarly.has(other)) {
+            settledEarly.add(other);
+            skip(other, {
+              path: err.input,
+              outputPath: err.input,
+              reason: "result-of-input",
+              of: file.filePath,
+            });
+          }
+        } else {
+          fail(index, file, toError(err));
+        }
+        continue;
+      }
     }
-  });
+    planned.push({ index, file, outputPath, uploading: false, writing: false });
+  }
+  const jobs = planned.filter((job) => !settledEarly.has(job.index));
 
   // Tinify only checks the S3 keys, bucket, region and write permission when it
   // stores a result, and the upload before it already used a credit. So uploads
@@ -423,10 +514,14 @@ export async function compressFiles(
   // Never rejects: every error is the image's failure.
   const run = async (job: Job) => {
     try {
-      const result = await compressFile(job, options, claims, s3);
+      const outcome = await compressFile(job, options, claims, s3);
       if (finished) return;
-      done.push([job.index, result]);
-      ui.onFileComplete(result);
+      if ("skip" in outcome) {
+        skip(job.index, outcome.skip);
+        return;
+      }
+      done.push([job.index, outcome.result]);
+      ui.onFileComplete(outcome.result);
       probingS3 = false;
     } catch (e) {
       // An interrupted job records nothing: it is reported as not processed.
@@ -483,22 +578,23 @@ export async function compressFiles(
 
   // Started but unsettled: interrupted, during its upload if that had begun (it may
   // have used a credit). Never started: stopped before them.
-  const settled = new Set([...done, ...failed].map(([index]) => index));
+  const settled = new Set([...done, ...failed, ...skipped].map(([index]) => index));
   const unsettled = jobs.slice(0, next).filter((job) => !settled.has(job.index));
-  const skipped = jobs.slice(next);
+  const notStarted = jobs.slice(next);
   const reason = stopReason ?? "interrupted";
   const notProcessed = (job: Job, why: string) =>
     failed.push([job.index, { path: job.file.filePath, message: `not processed: ${why}` }]);
   for (const job of unsettled) {
     notProcessed(job, job.uploading ? "interrupted during its upload" : "interrupted");
   }
-  for (const job of skipped) notProcessed(job, reason);
+  for (const job of notStarted) notProcessed(job, reason);
 
   finished = true;
-  const left = unsettled.length + skipped.length;
+  const left = unsettled.length + notStarted.length;
   const summary: CompressSummary = {
     results: byIndex(done),
     failures: [...inputFailures, ...byIndex(failed)],
+    skipped: byIndex(skipped),
   };
   if (left > 0) summary.stopped = { reason, notProcessed: left };
   await ui.finish(summary, options);

@@ -322,6 +322,7 @@ export interface Report {
       height: number | null;
     };
   }>;
+  skipped?: Array<{ path: string; outputPath: string; reason: string; of?: string }>;
   failures?: Array<{ path: string; message: string }>;
   log?: string[];
 }

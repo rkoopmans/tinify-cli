@@ -3,7 +3,7 @@ import { basename } from "node:path";
 import * as clack from "@clack/prompts";
 
 import { formatBytes } from "./bytes";
-import type { CompressOptions, CompressResult, CompressSummary } from "./compress";
+import type { CompressOptions, CompressResult, CompressSummary, SkippedFile } from "./compress";
 import { CliError } from "./errors";
 import { displayPath } from "./files";
 import { writeAll } from "./write-file";
@@ -16,12 +16,15 @@ export interface UI {
   onFileComplete(result: CompressResult): void;
   /** `filePath` is in full, as in the failure. */
   onFileError(filePath: string, error: Error): void;
+  /** An image left as it is, decided before its upload. */
+  onFileSkipped(skip: SkippedFile): void;
   /**
    * Shows the summary, written whole before it resolves, unless `stop` is aborted
    * meanwhile: tinify is being stopped, so what isn't written yet is given up.
    */
   finish(summary: CompressSummary, options: SummaryOptions, stop?: AbortSignal): Promise<void>;
   error(message: string): void;
+  warn(message: string): void;
   verbose(message: string): void;
 }
 
@@ -90,7 +93,8 @@ function createJsonUI(isVerbose: boolean): UI {
     start() {},
     onFileComplete() {},
     onFileError() {},
-    async finish({ results, failures, stopped }, options, stop) {
+    onFileSkipped() {},
+    async finish({ results, failures, skipped = [], stopped }, options, stop) {
       if (stopped) console.error(stopMessage(stopped));
       // One shape always: scripts pipe to `.results[]` without caring whether a
       // file failed, --verbose was passed, or this was a dry run. Written whole before
@@ -98,6 +102,7 @@ function createJsonUI(isVerbose: boolean): UI {
       const json = JSON.stringify({
         ...(options.dryRun ? { dryRun: true } : {}),
         results,
+        ...(skipped.length > 0 ? { skipped } : {}),
         ...(isVerbose && log.length > 0 ? { log } : {}),
         ...(failures.length > 0 ? { failures } : {}),
       });
@@ -107,6 +112,9 @@ function createJsonUI(isVerbose: boolean): UI {
       });
     },
     error(message) {
+      console.error(message);
+    },
+    warn(message) {
       console.error(message);
     },
     verbose(message) {
@@ -178,6 +186,9 @@ function createTuiUI(showProgress: boolean, isVerbose: boolean): UI {
         clack.log.error(line);
       }
     },
+    onFileSkipped(skip) {
+      bar?.advance(1, displayPath(skip.path));
+    },
     async finish({ results, failures, stopped }, options) {
       if (bar) {
         bar.stop();
@@ -204,6 +215,9 @@ function createTuiUI(showProgress: boolean, isVerbose: boolean): UI {
     },
     error(message) {
       clack.log.error(message);
+    },
+    warn(message) {
+      clack.log.warn(message);
     },
     verbose(message) {
       if (isVerbose) console.error(message);

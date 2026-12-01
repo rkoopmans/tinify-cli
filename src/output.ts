@@ -1,6 +1,6 @@
 import { basename, dirname, extname, join, posix, relative, resolve, sep } from "node:path";
 
-import { CliError, OutputCollisionError, OutputExistsError } from "./errors";
+import { CliError, OutputCollisionError, OutputIsInputError } from "./errors";
 import type { ResolvedFile } from "./files";
 
 /**
@@ -71,7 +71,7 @@ export function s3Url(path: string): string {
  * ("pic.avif" and "pic.jxl" both convert to "pic.webp"); the second claim
  * throws, so no result silently replaces another. Each input owns its own path
  * from the start, so no other input's result can replace it either
- * ("logo.png" converting to an input "logo.webp").
+ * ("logo.png" converting to an input "logo.webp" throws OutputIsInputError).
  */
 export class OutputClaims {
   private readonly owners = new Map<string, string>();
@@ -84,7 +84,7 @@ export class OutputClaims {
     const key = output.startsWith(S3_SCHEME) ? output : resolve(output);
     const owner = this.owners.get(key);
     if (owner !== undefined && owner !== file.filePath) {
-      if (key === resolve(owner)) throw new OutputExistsError(output);
+      if (key === resolve(owner)) throw new OutputIsInputError(output, owner);
       throw new OutputCollisionError(output, relative(process.cwd(), owner));
     }
     this.owners.set(key, file.filePath);

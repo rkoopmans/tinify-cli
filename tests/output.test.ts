@@ -1,7 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 
-import { CliError, OutputCollisionError, OutputExistsError } from "../src/errors";
+import {
+  CliError,
+  OutputCollisionError,
+  OutputExistsError,
+  OutputIsInputError,
+} from "../src/errors";
 import type { ResolvedFile } from "../src/files";
 import {
   isS3Folder,
@@ -122,6 +127,18 @@ describe("OutputClaims", () => {
     );
     claims.claim("/abs/logo.webp", webp);
     claims.claim("/abs/logo.png", png);
+  });
+
+  test("an output that is another input throws OutputIsInputError naming that input", () => {
+    const claims = new OutputClaims([a, b]);
+    let thrown: unknown;
+    try {
+      claims.claim(b.filePath, a);
+    } catch (err) {
+      thrown = err;
+    }
+    expect(thrown).toBeInstanceOf(OutputIsInputError);
+    expect((thrown as OutputIsInputError).input).toBe(b.filePath);
   });
 
   test("distinct outputs and repeat claims by the same input are fine", () => {
