@@ -12,7 +12,7 @@ import { basename, extname, join } from "node:path";
 import { deflateSync } from "node:zlib";
 
 import { type BuiltCli, builtCli, runCli, startCli } from "./e2e/harness";
-import { cleanDir, tempDir } from "./helpers";
+import { cleanDir, IS_WINDOWS, tempDir } from "./helpers";
 
 const KEY = process.env.TINIFY_KEY;
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -73,7 +73,8 @@ test("compresses in place, keeping permissions, owner and group", async () => {
   expect(result.output.type).toBe("image/png");
   expect(result.output.size).toBeLessThan(result.input.size);
   expect(statSync(path).size).toBe(result.output.size);
-  expect(statSync(path).mode & 0o777).toBe(0o640);
+  // Windows keeps only a read-only flag: a writable file reads back as 0o666.
+  if (!IS_WINDOWS) expect(statSync(path).mode & 0o777).toBe(0o640);
   expect(statSync(path).gid).toBe(gid);
 }, 60_000);
 
@@ -191,6 +192,8 @@ test.skipIf(process.platform === "win32").each([
       const deadline = Date.now() + 30_000;
       while (!changed()) {
         if (proc.exitCode !== null || Date.now() > deadline) {
+          // A run that hangs keeps stderr open, and reading it would wait as long.
+          if (proc.exitCode === null) proc.kill("SIGKILL");
           throw new Error(`no image was written: ${await new Response(proc.stderr).text()}`);
         }
         await Bun.sleep(10);
