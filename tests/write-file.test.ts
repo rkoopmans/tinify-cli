@@ -28,7 +28,11 @@ import { cleanDir, IS_ROOT, IS_WINDOWS, tempDir } from "./helpers";
 
 const mode = (path: string) => statSync(path).mode & 0o777;
 
-/** Spies on open and rename, recording the order of sync, close and rename calls. */
+/**
+ * Spies on open and rename, recording the order of sync, close and rename calls, and
+ * when sync finished ("synced"): a close or rename that doesn't wait for the sync comes
+ * before it.
+ */
 function recordCalls(): { calls: string[]; restore: () => void } {
   const calls: string[] = [];
   const realOpen = fsp.open;
@@ -41,6 +45,7 @@ function recordCalls(): { calls: string[]; restore: () => void } {
     handle.sync = async () => {
       calls.push("sync");
       await sync();
+      calls.push("synced");
     };
     handle.close = async () => {
       calls.push("close");
@@ -229,7 +234,7 @@ describe("writeInPlace", () => {
     } finally {
       restore();
     }
-    expect(calls).toEqual(["sync", "close"]);
+    expect(calls).toEqual(["sync", "synced", "close"]);
   });
 
   test("a failure after opening is a PartialWriteError with the errno code", async () => {
@@ -286,7 +291,7 @@ describe("writeNew", () => {
       restore();
     }
     expect(readFileSync(p, "utf-8")).toBe("fresh");
-    expect(calls).toEqual(["sync", "close"]);
+    expect(calls).toEqual(["sync", "synced", "close"]);
   });
 
   test("a file that appeared meanwhile is an OutputExistsError, and is kept", async () => {
@@ -378,7 +383,7 @@ describe("writeFileAtomic syncing", () => {
       restore();
       cleanDir(dir);
     }
-    expect(calls).toEqual(["sync", "close", "rename"]);
+    expect(calls).toEqual(["sync", "synced", "close", "rename"]);
   });
 });
 

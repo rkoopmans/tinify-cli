@@ -103,11 +103,15 @@ test("each entry is one write, synced before close", async () => {
     ...args: Parameters<typeof fsp.open>
   ) => {
     const handle = await realOpen(...args);
+    // Each call is recorded as it starts and as it finishes: one that doesn't wait for
+    // the one before starts before that one's "done".
     for (const name of ["write", "sync", "close"] as const) {
       const real = handle[name].bind(handle) as (...a: unknown[]) => Promise<unknown>;
-      (handle as unknown as Record<string, unknown>)[name] = (...a: unknown[]) => {
+      (handle as unknown as Record<string, unknown>)[name] = async (...a: unknown[]) => {
         calls.push(name);
-        return real(...a);
+        const value = await real(...a);
+        calls.push(`${name} done`);
+        return value;
       };
     }
     return handle;
@@ -115,7 +119,7 @@ test("each entry is one write, synced before close", async () => {
   try {
     const rec = await loadRecord(warn, dir);
     await rec.add(hash("a"), {});
-    expect(calls).toEqual(["write", "sync", "close"]);
+    expect(calls).toEqual(["write", "write done", "sync", "sync done", "close", "close done"]);
   } finally {
     open.mockRestore();
   }
