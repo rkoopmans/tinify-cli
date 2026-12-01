@@ -575,7 +575,10 @@ describe.each(BUILDS)("%s", (build) => {
 
     test("--verbose lines go in the report's log", async () => {
       const s = e().sandbox();
-      const { stdout } = await s.tinify([writeImage(s.path("a.png")), "--verbose"]);
+      writeImage(s.path("a.png"));
+      // Named as a person types it: the log shows images from the current folder, and on
+      // macOS the sandbox's full path, under the /var symlink, doesn't start with it.
+      const { stdout } = await s.tinify(["a.png", "--verbose"]);
       const log = parseReport(stdout).log ?? [];
       expect(log.some((line) => line.startsWith("Uploading a.png"))).toBe(true);
       expect(log.some((line) => line.startsWith("Completed a.png"))).toBe(true);
