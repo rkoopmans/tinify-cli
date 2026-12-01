@@ -11,6 +11,7 @@ import { CliError } from "./errors";
 import { resolveFiles } from "./files";
 import { CONVERT_FORMATS, CONVERT_HELP, isConvertFormat } from "./formats";
 import { parseOutputTarget } from "./output";
+import { type CompressedRecord, loadRecord } from "./record";
 import { register } from "./register";
 import { buildResizeOptions, RESIZE_HELP } from "./resize";
 import { createUI, isTTY, type UI } from "./ui";
@@ -36,6 +37,7 @@ ${RESIZE_HELP}
 Options:
   --convert=<fmt>   Convert to format (see above)
   --output=<path>   Output directory or s3://bucket/path/
+  --recompress      Compress images tinify already compressed again
   --dry-run         Show what would be done, without an API key or API calls
   --json            Force JSON output (default in non-TTY)
   --no-progress     Disable progress bar
@@ -67,6 +69,7 @@ const OPTIONS = {
   json: { type: "boolean", default: false },
   "no-progress": { type: "boolean", default: false },
   "dry-run": { type: "boolean", default: false },
+  recompress: { type: "boolean", default: false },
   verbose: { type: "boolean", short: "v", default: false },
   help: { type: "boolean", short: "h", default: false },
   version: { type: "boolean", short: "V", default: false },
@@ -120,7 +123,7 @@ export function parseArgs(argv: string[]) {
 
 /** Turns the compress flags into options, rejecting bad values before any file or network access. */
 export function buildCompressOptions(args: ParsedArgs): Omit<CompressOptions, "ui"> {
-  const { convert, resize, method, "dry-run": dryRun } = args;
+  const { convert, resize, method, "dry-run": dryRun, recompress } = args;
   if (convert !== undefined && !isConvertFormat(convert)) {
     throw new CliError(`invalid format: ${convert}. Must be one of: ${CONVERT_FORMATS.join(", ")}`);
   }
@@ -132,6 +135,7 @@ export function buildCompressOptions(args: ParsedArgs): Omit<CompressOptions, "u
     ...(convert !== undefined && { convert }),
     ...(resize !== undefined && { resize: buildResizeOptions(resize, method) }),
     ...(dryRun && { dryRun }),
+    ...(recompress && { recompress }),
   };
 }
 
@@ -157,6 +161,7 @@ export interface Deps {
   createUI: typeof createUI;
   setTinifyKey: (key: string) => void;
   isTTY: () => boolean;
+  loadRecord: (warn: (message: string) => void) => Promise<CompressedRecord>;
 }
 
 const defaultDeps: Deps = {
@@ -172,6 +177,7 @@ const defaultDeps: Deps = {
     tinify.key = key;
   },
   isTTY,
+  loadRecord: (warn) => loadRecord(warn),
 };
 
 /**
@@ -275,6 +281,10 @@ export async function run(argv: string[], deps: Deps = defaultDeps): Promise<num
     deps.setTinifyKey(await deps.getApiKey());
     await deps.validateKey();
   }
+  // The images tinify compressed before. A dry run reads it too, to show what would be
+  // skipped. S3 results are never recorded, so an S3 run doesn't read it.
+  const record =
+    options.output.kind === "s3" ? undefined : await deps.loadRecord((m) => ui.warn(m));
 
   // Only while compressing: before, nothing is written that a stop would have to wait for.
   // Still listening while the summary is written: a stop then gives up on it, and tinify
@@ -287,6 +297,7 @@ export async function run(argv: string[], deps: Deps = defaultDeps): Promise<num
   try {
     summary = await deps.compressFiles(files, {
       ...options,
+      record,
       ui: { ...ui, finish },
       signal: controller.signal,
       inputFailures: failures,

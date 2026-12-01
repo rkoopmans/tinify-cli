@@ -23,6 +23,7 @@ import {
   type S3Target,
   s3Url,
 } from "./output";
+import { type CompressedRecord, type RecordQuery, sha256 } from "./record";
 import type { ResizeOptions } from "./resize";
 import { type S3Credentials, s3Credentials } from "./s3";
 import type { UI } from "./ui";
@@ -41,6 +42,13 @@ export interface CompressOptions {
   signal?: AbortSignal;
   /** Failures from finding the files (resolveFiles). Reported first, in argument order. */
   inputFailures?: FileFailure[];
+  /**
+   * The images tinify made before: an input found there is skipped, and every image
+   * written locally is added. Without it, nothing is looked up or added.
+   */
+  record?: CompressedRecord;
+  /** Compress images the record knows again; existing results are still skipped. */
+  recompress?: boolean;
 }
 
 /** Mirrors the Tinify API response shape, plus path metadata for CLI use. */
@@ -238,6 +246,19 @@ async function bestSameName(
   return undefined;
 }
 
+/**
+ * What the record is asked about an input, or undefined when it isn't consulted: with no
+ * record, with --recompress, for S3, and when converting to another format (then the
+ * result's file decides). A field left out matches any value.
+ */
+function recordQuery(file: ResolvedFile, options: CompressOptions): RecordQuery | undefined {
+  const { convert, resize } = options;
+  if (!options.record || options.recompress || options.output.kind === "s3") return undefined;
+  if (convert === "best") return { convert: "best", resize };
+  if (convert && convertMime(convert) !== mimeForFile(file.filePath)) return undefined;
+  return { resize };
+}
+
 /** For a `.catch`: a missing path is undefined, any other error is thrown again. */
 function ignoreMissing(err: NodeJS.ErrnoException): undefined {
   if (err.code === "ENOENT") return undefined;
@@ -324,31 +345,62 @@ async function compressFile(
   // already there is skipped. A dry run makes the same checks, but creates nothing.
   if (target.kind === "dir" && !options.dryRun)
     await mkdir(dirname(resolveOutputPath(file, target)), { recursive: true });
+  const { record } = options;
+  const query = recordQuery(file, options);
+  const isBestResult = async (path: string) =>
+    query?.convert === "best" && !!record?.has(sha256(await readFile(path)), query);
   let destination: "in-place" | "new" | undefined;
+  // An image the record knows: skipped, once `copy` is written to its destination when
+  // that isn't the input itself.
+  let alreadyCompressed: { skip: SkippedFile; copy?: Uint8Array } | undefined;
+  // The input's bytes and their hash, once read for the record.
+  let original: Uint8Array | undefined;
+  let hash: string | undefined;
   if (target.kind !== "s3") {
-    if (job.outputPath !== null) {
-      const found = await findDestination(job.outputPath, filePath);
-      if (found === "exists") {
-        return { skip: { path: filePath, outputPath: job.outputPath, reason: "result-exists" } };
-      }
-      await checkWritable(found, job.outputPath);
-      destination = found;
-    }
     // --convert=best: the file name is unknown, but its folder isn't, and an earlier
-    // result may be there under any format.
-    else {
-      const checkPath = resolveOutputPath(file, target);
-      if ((await findDestination(checkPath, filePath)) === "exists") {
-        return { skip: { path: filePath, outputPath: checkPath, reason: "result-exists" } };
-      }
-      const earlier = await bestSameName(file, checkPath, inputs, async () => false);
-      if (earlier) return { skip: earlier };
-      await checkFolderWritable(dirname(checkPath));
+    // result may be there under any format. A recorded image is copied under its own name.
+    const checkPath = job.outputPath ?? resolveOutputPath(file, target);
+    const found = await findDestination(checkPath, filePath);
+    if (found === "exists") {
+      return { skip: { path: filePath, outputPath: checkPath, reason: "result-exists" } };
     }
+    if (job.outputPath === null) {
+      const earlier = await bestSameName(file, checkPath, inputs, isBestResult);
+      if (earlier) return { skip: earlier };
+    }
+    // Only an image the checks above let through is read: theirs is the reason
+    // reported, even where the record would match too.
+    if (query) {
+      original = await readFile(filePath);
+      hash = sha256(original);
+      if (record?.has(hash, query)) {
+        alreadyCompressed = {
+          skip: { path: filePath, outputPath: checkPath, reason: "already-compressed" },
+          copy: found === "new" ? original : undefined,
+        };
+      }
+    }
+    // A recorded image in place is never written, so it needn't be writable.
+    if (!alreadyCompressed || alreadyCompressed.copy) {
+      if (job.outputPath === null) await checkFolderWritable(dirname(checkPath));
+      else await checkWritable(found, checkPath);
+    }
+    if (job.outputPath !== null) destination = found;
   }
 
   // An image still in these checks when the run is interrupted is never uploaded.
   if (options.signal?.aborted) throw new InterruptedError();
+
+  if (alreadyCompressed) {
+    // Nothing is uploaded. The copy is the original, like an image Tinify can't shrink,
+    // and is written once the abort check above has passed; a dry run creates nothing.
+    const { skip, copy } = alreadyCompressed;
+    if (copy && !options.dryRun) {
+      job.writing = true;
+      await writeNew(skip.outputPath, copy, inputMode);
+    }
+    return { skip };
+  }
 
   if (options.dryRun) {
     ui.verbose(`[dry-run] ${shown} (${formatBytes(input.size)})`);
@@ -439,13 +491,17 @@ async function compressFile(
       ? type === input.type
       : convertMime(options.convert) === input.type);
   const unchanged = !options.resize && sameFormat && size >= input.size;
+  // The image is recorded as tinify leaves it, before it is written: a line whose
+  // write then fails matches nothing, but an image written without its line would be
+  // compressed again next time.
+  const settings = { resize: options.resize, convert: options.convert };
+  job.writing = true;
   if (unchanged) {
     // Not smaller: the original stays. In place that means writing nothing; elsewhere
     // the new file is a copy of the original.
-    if (destination === "new") {
-      job.writing = true;
-      await writeNew(outputPath, await readFile(filePath), inputMode);
-    }
+    original ??= await readFile(filePath);
+    await record?.add(hash ?? sha256(original), settings);
+    if (destination === "new") await writeNew(outputPath, original, inputMode);
     ui.verbose(`Completed ${shown} in ${Math.round(performance.now() - t0)}ms`);
     return {
       result: {
@@ -463,7 +519,7 @@ async function compressFile(
       },
     };
   }
-  job.writing = true;
+  await record?.add(sha256(data), settings);
   if (destination === "in-place") await writeInPlace(outputPath, data);
   else await writeNew(outputPath, data, inputMode);
 

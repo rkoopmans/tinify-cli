@@ -32,6 +32,7 @@ mock.module("tinify", () => tinifyMock);
 import { type CompressOptions, compressFiles } from "../src/compress";
 import { CliError } from "../src/errors";
 import { parseOutputTarget } from "../src/output";
+import { loadRecord, sha256 } from "../src/record";
 
 const { AccountError, ClientError, ConnectionError } = tinifyMock.default;
 
@@ -54,6 +55,9 @@ function opts(overrides: Partial<Omit<CompressOptions, "output">> & { output?: s
   const { output, ...rest } = overrides;
   return { ui, output: parseOutputTarget(output), ...rest };
 }
+
+/** The record of compressed images in the test's folder, loaded afresh as a new run would. */
+const record = () => loadRecord(() => {}, join(dir, "record"));
 
 beforeEach(() => {
   t = makeTinifyMock();
@@ -1202,6 +1206,178 @@ async function uploadStarted(name: string): Promise<void> {
   while (!started()) await Bun.sleep(1);
 }
 
+describe("the record", () => {
+  test("compressed in place, run again: skipped without an upload; edited: compressed again", async () => {
+    const photo = imageFile(dir, "photo.png", 5000);
+    await compressFiles([photo], opts({ record: await record() }));
+    const after = readFileSync(photo.filePath);
+    const second = await compressFiles([photo], opts({ record: await record() }));
+    expect(t.default.fromFile).toHaveBeenCalledTimes(1);
+    expect(second.results).toEqual([]);
+    expect(second.skipped).toEqual([
+      { path: photo.filePath, outputPath: photo.filePath, reason: "already-compressed" },
+    ]);
+    expect(readFileSync(photo.filePath)).toEqual(after);
+    writeFileSync(photo.filePath, Buffer.alloc(5000, 7));
+    await compressFiles([photo], opts({ record: await record() }));
+    expect(t.default.fromFile).toHaveBeenCalledTimes(2);
+  });
+
+  test("an image Tinify couldn't shrink is recorded, and skipped next time", async () => {
+    const photo = imageFile(dir, "photo.png", 1000);
+    t.result.toBuffer.mockImplementation(async () => new Uint8Array(1200).fill(7));
+    await compressFiles([photo], opts({ record: await record() }));
+    await compressFiles([photo], opts({ record: await record() }));
+    expect(t.default.fromFile).toHaveBeenCalledTimes(1);
+  });
+
+  test("--resize: the same resize skips, plain compress after it skips, another resize uploads", async () => {
+    const fit = { method: "fit", width: 100, height: 100 } as const;
+    const photo = imageFile(dir, "photo.png", 5000);
+    await compressFiles([photo], opts({ resize: fit, record: await record() }));
+    await compressFiles([photo], opts({ resize: fit, record: await record() }));
+    await compressFiles([photo], opts({ record: await record() }));
+    expect(t.default.fromFile).toHaveBeenCalledTimes(1);
+    await compressFiles(
+      [photo],
+      opts({ resize: { method: "fit", width: 50, height: 50 }, record: await record() }),
+    );
+    expect(t.default.fromFile).toHaveBeenCalledTimes(2);
+  });
+
+  test("--convert=best twice in place: the record tells the result apart, no ambiguity", async () => {
+    t.result.mediaType.mockImplementation(async () => "image/webp");
+    const png = imageFile(dir, "photo.png", 5000);
+    await compressFiles([png], opts({ convert: "best", record: await record() }));
+    const webp = { filePath: join(dir, "photo.webp"), relativePath: "photo.webp" };
+    const second = await compressFiles(
+      [png, webp],
+      opts({ convert: "best", record: await record() }),
+    );
+    expect(t.default.fromFile).toHaveBeenCalledTimes(1);
+    expect(second.skipped).toEqual([
+      { path: png.filePath, outputPath: webp.filePath, reason: "result-exists" },
+      {
+        path: webp.filePath,
+        outputPath: webp.filePath,
+        reason: "result-of-input",
+        of: png.filePath,
+      },
+    ]);
+  });
+
+  test("--convert to another format doesn't consult the record", async () => {
+    const photo = imageFile(dir, "photo.png", 5000);
+    await compressFiles([photo], opts({ record: await record() }));
+    await compressFiles([photo], opts({ convert: "webp", record: await record() }));
+    expect(t.default.fromFile).toHaveBeenCalledTimes(2);
+  });
+
+  test("--recompress uploads a recorded image again, and still never replaces another file", async () => {
+    const photo = imageFile(dir, "photo.png", 5000);
+    await compressFiles([photo], opts({ record: await record() }));
+    await compressFiles([photo], opts({ recompress: true, record: await record() }));
+    expect(t.default.fromFile).toHaveBeenCalledTimes(2);
+    writeFileSync(join(dir, "photo.webp"), "keep me");
+    const { skipped } = await compressFiles(
+      [photo],
+      opts({ convert: "webp", recompress: true, record: await record() }),
+    );
+    expect(skipped?.[0]?.reason).toBe("result-exists");
+    expect(readFileSync(join(dir, "photo.webp"), "utf-8")).toBe("keep me");
+  });
+
+  test("--output: a recorded image is copied there without an upload", async () => {
+    const photo = imageFile(dir, "photo.png", 5000);
+    await compressFiles([photo], opts({ record: await record() }));
+    const out = join(dir, "out");
+    const { skipped } = await compressFiles([photo], opts({ output: out, record: await record() }));
+    expect(t.default.fromFile).toHaveBeenCalledTimes(1);
+    expect(readFileSync(join(out, "photo.png"))).toEqual(readFileSync(photo.filePath));
+    expect(skipped).toEqual([
+      { path: photo.filePath, outputPath: join(out, "photo.png"), reason: "already-compressed" },
+    ]);
+  });
+
+  test("--output naming the input's own folder: a recorded image is skipped, nothing written", async () => {
+    const photo = imageFile(dir, "photo.png", 5000);
+    await compressFiles([photo], opts({ record: await record() }));
+    const before = statSync(photo.filePath).mtimeMs;
+    const { skipped, failures } = await compressFiles(
+      [photo],
+      opts({ output: dir, record: await record() }),
+    );
+    expect(failures).toEqual([]);
+    expect(skipped?.[0]?.reason).toBe("already-compressed");
+    expect(statSync(photo.filePath).mtimeMs).toBe(before);
+  });
+
+  test("the line is appended before the image is written", async () => {
+    const photo = imageFile(dir, "photo.png");
+    const webp = join(dir, "photo.webp");
+    t.result.toBuffer.mockImplementation(async () => {
+      writeFileSync(webp, "someone else's"); // the write will fail with EEXIST
+      return new Uint8Array([1, 2, 3]);
+    });
+    const { failures } = await compressFiles(
+      [photo],
+      opts({ convert: "webp", record: await record() }),
+    );
+    expect(failures).toHaveLength(1);
+    expect((await record()).has(sha256(new Uint8Array([1, 2, 3])), {})).toBe(true);
+  });
+
+  test.skipIf(IS_ROOT)("a recorded read-only image in place is skipped, not failed", async () => {
+    const photo = imageFile(dir, "photo.png", 5000);
+    await compressFiles([photo], opts({ record: await record() }));
+    chmodSync(photo.filePath, 0o444);
+    const { failures, skipped } = await compressFiles([photo], opts({ record: await record() }));
+    expect(failures).toEqual([]);
+    expect(skipped?.[0]?.reason).toBe("already-compressed");
+  });
+
+  test("a dry run reads the record and creates nothing", async () => {
+    const photo = imageFile(dir, "photo.png", 5000);
+    await compressFiles([photo], opts({ dryRun: true, record: await record() }));
+    expect(existsSync(join(dir, "record"))).toBe(false);
+    await compressFiles([photo], opts({ record: await record() }));
+    const dry = await compressFiles([photo], opts({ dryRun: true, record: await record() }));
+    expect(dry.skipped?.[0]?.reason).toBe("already-compressed");
+    expect(t.default.fromFile).toHaveBeenCalledTimes(1);
+  });
+
+  test("S3: the record is neither read nor written", async () => {
+    const restoreEnv = setEnv({
+      AWS_ACCESS_KEY_ID: "AKID",
+      AWS_SECRET_ACCESS_KEY: "SECRET",
+      AWS_REGION: "eu-west-1",
+    });
+    try {
+      const photo = imageFile(dir, "photo.png", 5000);
+      for (let run = 0; run < 2; run++) {
+        await compressFiles([photo], opts({ output: "s3://bucket/x/", record: await record() }));
+      }
+      expect(t.default.fromFile).toHaveBeenCalledTimes(2);
+      expect(existsSync(join(dir, "record"))).toBe(false);
+    } finally {
+      restoreEnv();
+    }
+  });
+
+  test("a record that can't be written warns once; every image is still compressed", async () => {
+    const blocked = join(dir, "blocked");
+    const warn = mock(() => {});
+    const rec = await loadRecord(warn, blocked);
+    writeFileSync(blocked, "not a folder");
+    const files = ["a.png", "b.png", "c.png"].map((n) => imageFile(join(dir, "in"), n, 5000));
+    const { results, failures, stopped } = await compressFiles(files, opts({ record: rec }));
+    expect(results).toHaveLength(3);
+    expect(failures).toEqual([]);
+    expect(stopped).toBeUndefined();
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("stopping", () => {
   const realOpen = fsp.open;
   let controller: AbortController;
@@ -1271,6 +1447,24 @@ describe("stopping", () => {
     for (const fetch of [t.result.mediaType, t.result.width, t.result.height]) {
       expect(fetch.mock.invocationCallOrder[0]).toBeLessThan(writeStarted);
     }
+  });
+
+  test("an abort while a recorded image is copied to --output waits for the copy; it counts as skipped", async () => {
+    const photo = imageFile(dir, "photo.png", 5000);
+    await compressFiles([photo], opts({ record: await record() }));
+    const recorded = await record();
+    open.mockImplementationOnce(async (...args) => {
+      controller.abort(); // the copy has started: it is finished, not dropped
+      return realOpen(...args);
+    });
+    const out = join(dir, "out");
+    const summary = await compressFiles(
+      [photo],
+      opts({ output: out, signal: controller.signal, record: recorded }),
+    );
+    expect(readFileSync(join(out, "photo.png"))).toEqual(readFileSync(photo.filePath));
+    expect(summary.skipped?.map((s) => s.reason)).toEqual(["already-compressed"]);
+    expect(summary.failures).toEqual([]);
   });
 
   test("a write that fails after the abort doesn't change why the run stopped", async () => {

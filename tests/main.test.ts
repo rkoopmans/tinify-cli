@@ -4,6 +4,7 @@ import type { CompressOptions } from "../src/compress";
 import { CliError } from "../src/errors";
 import type { ResolvedFile } from "../src/files";
 import { type Deps, run } from "../src/index";
+import type { CompressedRecord } from "../src/record";
 import { mockUI, setEnv, silenceConsole } from "./helpers";
 
 function makeDeps(overrides: Partial<Deps> = {}): Deps {
@@ -20,6 +21,7 @@ function makeDeps(overrides: Partial<Deps> = {}): Deps {
     createUI: mock(() => mockUI()),
     setTinifyKey: mock(() => {}),
     isTTY: mock(() => false),
+    loadRecord: mock(async () => ({}) as CompressedRecord),
     ...overrides,
   };
 }
@@ -58,6 +60,7 @@ describe("global flags", () => {
     expect(help).toContain("Compress images");
     expect(help).toContain("--help, -h");
     for (const method of ["fit", "scale", "cover", "thumb"]) expect(help).toContain(method);
+    expect(help).toContain("--recompress      Compress images tinify already compressed again");
   });
 
   test("no files → usage CliError", async () => {
@@ -177,6 +180,46 @@ describe("compressing", () => {
       convert: "webp",
       resize: { method: "cover", width: 800, height: 600 },
     });
+  });
+
+  test("--recompress is passed through; without it, it's left out", async () => {
+    const deps = makeDeps();
+    await run(argv("a.png", "--recompress"), deps);
+    expect(compressOptions(deps).recompress).toBe(true);
+    const plain = makeDeps();
+    await run(argv("a.png"), plain);
+    expect(compressOptions(plain).recompress).toBeUndefined();
+  });
+
+  test.each([[[]], [["--dry-run"]]])(
+    "%p: the record is loaded once and passed on",
+    async (flags) => {
+      const record = {} as CompressedRecord;
+      const deps = makeDeps({ loadRecord: mock(async () => record) });
+      await run(argv("a.png", ...flags), deps);
+      expect(deps.loadRecord).toHaveBeenCalledTimes(1);
+      expect(compressOptions(deps).record).toBe(record);
+    },
+  );
+
+  test("a warning about the record goes through the UI", async () => {
+    const ui = mockUI();
+    const deps = makeDeps({
+      createUI: mock(() => ui),
+      loadRecord: mock(async (warn: (message: string) => void) => {
+        warn("tinify: can't read the record");
+        return {} as CompressedRecord;
+      }),
+    });
+    await run(argv("a.png"), deps);
+    expect(ui.warn).toHaveBeenCalledWith("tinify: can't read the record");
+  });
+
+  test("S3 output: no record is loaded", async () => {
+    const deps = makeDeps();
+    await run(argv("a.png", "--output=s3://bucket/x/"), deps);
+    expect(deps.loadRecord).not.toHaveBeenCalled();
+    expect(compressOptions(deps).record).toBeUndefined();
   });
 
   test("warnings about inputs go through the UI", async () => {

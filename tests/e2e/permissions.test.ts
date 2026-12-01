@@ -57,7 +57,9 @@ describe.each(BUILDS)("%s", (build) => {
     expect(isResult(a)).toBe(true);
 
     const out = s.path("out");
-    expect((await s.tinify([s.path(folders[0]!), `--output=${out}`])).code).toBe(0);
+    // a.png is recorded now: without --recompress it would be copied, not compressed.
+    const again = await s.tinify([s.path(folders[0]!), `--output=${out}`, "--recompress"]);
+    expect(again.code).toBe(0);
     expect(readMarker(readFileSync(join(out, ...folders.slice(1), "a.png")))?.gen).toBe(2);
   });
 
