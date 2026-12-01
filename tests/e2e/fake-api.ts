@@ -38,6 +38,7 @@ export interface FakeRequest {
   method: string;
   path: string;
   key: string | undefined;
+  userAgent: string | undefined;
   bodySize: number;
   json: unknown;
   /** The input image's id: from the uploaded bytes, or for a result, from its upload. */
@@ -303,6 +304,7 @@ export async function startFakeApi(): Promise<FakeApi> {
       method: req.method ?? "",
       path: req.url ?? "",
       key: keyOf(req),
+      userAgent: req.headers["user-agent"],
       bodySize: body.length,
       json: parseJson(body, req),
       inputId: undefined,

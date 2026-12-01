@@ -168,6 +168,7 @@ const defaultDeps: Deps = {
   register,
   createUI,
   setTinifyKey: (key) => {
+    tinify.appIdentifier = `TinifyCLI/${pkg.version}`;
     tinify.key = key;
   },
   isTTY,

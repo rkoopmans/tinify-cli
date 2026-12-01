@@ -10,6 +10,7 @@ import pkg from "../../package.json";
 import { IS_ROOT, IS_WINDOWS, touchFile } from "../helpers";
 import { ACCEPTED_KEY, REJECTED_KEY } from "./fake-api";
 import { BUILDS, parseReport } from "./harness";
+import { writeImage } from "./images";
 import { type Sandbox, useE2E } from "./setup";
 
 const AWS = { AWS_ACCESS_KEY_ID: "AKIDEXAMPLE", AWS_SECRET_ACCESS_KEY: "secret" };
@@ -137,6 +138,16 @@ describe.each(BUILDS)("%s", (build) => {
     const rejected = await s.tinify([image], { TINIFY_API_KEY: REJECTED_KEY });
     expect(rejected.code).toBe(1);
     expect(rejected.stderr).toContain("API key rejected by Tinify");
+  });
+
+  test("every request names tinify-cli and its version in the User-Agent", async () => {
+    const s = e().sandbox();
+    const { code } = await s.tinify([writeImage(s.path("a.png"))]);
+    expect(code).toBe(0);
+    expect(e().api.requests.length).toBeGreaterThan(1);
+    for (const r of e().api.requests) {
+      expect(r.userAgent).toEndWith(` TinifyCLI/${pkg.version}`);
+    }
   });
 
   test("a rejected key stops the run before anything is uploaded", async () => {
