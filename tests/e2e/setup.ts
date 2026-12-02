@@ -19,9 +19,6 @@ import {
   type TerminalCli,
 } from "./harness";
 
-// Each test starts the CLI at least once; Windows is slow to start processes.
-setDefaultTimeout(60_000);
-
 export interface Sandbox {
   /** A new temp folder; its name contains a space. The CLI runs in it. */
   work: string;
@@ -55,6 +52,10 @@ export interface E2E {
  * API before its tests, a reset of the fake before each test, and cleanup after.
  */
 export function useE2E(build: Build): () => E2E {
+  // Each test starts the CLI at least once; Windows is slow to start processes. This is
+  // called from every file: Bun applies setDefaultTimeout to the file that calls it, and
+  // a module-level call would run only once, in the first file that imports this one.
+  setDefaultTimeout(60_000);
   let api: FakeApi | undefined;
   let command: string | undefined;
   const sandboxes: string[] = [];
