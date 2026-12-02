@@ -1151,16 +1151,18 @@ describe("errors", () => {
 describe("concurrency", () => {
   test("keeps two uploads in flight, starting the next as soon as one finishes", async () => {
     const files = ["slow.png", "a.png", "b.png", "c.png"].map((n) => imageFile(dir, n));
-    const events: string[] = [];
+    const bStarted = Promise.withResolvers<void>();
     let inFlight = 0;
     let peak = 0;
     t.default.fromFile.mockImplementation((path?: string) => {
       const name = basename(path ?? "");
-      events.push(`start ${name}`);
+      if (name === "b.png") bStarted.resolve();
       peak = Math.max(peak, ++inFlight);
       const toBuffer = async () => {
-        await Bun.sleep(name === "slow.png" ? 60 : 5);
-        events.push(`end ${name}`);
+        // slow.png's upload lasts until b.png's has started, however long a.png's write
+        // takes. A fixed batch of two would wait for slow.png before starting b.png: the
+        // run would never finish, and the test would time out.
+        await (name === "slow.png" ? bStarted.promise : Bun.sleep(5));
         inFlight--;
         return new Uint8Array(1);
       };
@@ -1170,8 +1172,6 @@ describe("concurrency", () => {
     const { results } = await compressFiles(files, opts());
 
     expect(peak).toBe(2);
-    // A fixed batch of two would wait for slow.png before starting b.png.
-    expect(events.indexOf("start b.png")).toBeLessThan(events.indexOf("end slow.png"));
     // Results are reported in input order, not completion order.
     expect(results.map((r) => r.relativePath)).toEqual(["slow.png", "a.png", "b.png", "c.png"]);
   });
