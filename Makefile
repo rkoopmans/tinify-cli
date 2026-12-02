@@ -14,7 +14,9 @@ build:
 	bun build --compile $(SRC) --outfile $(DIST)/$(NAME)
 
 # macOS binaries must be signed to run on Apple Silicon, and codesign only
-# exists on macOS, so releases are built there.
+# exists on macOS, so releases are built there. --force: Bun leaves the x64 binary
+# with Bun's own Developer ID signature, now broken, and codesign only replaces
+# an existing signature with --force.
 release: clean
 	@command -v codesign >/dev/null || { echo "release: codesign not found; run this on macOS" >&2; exit 1; }
 	mkdir -p $(DIST)
@@ -23,8 +25,8 @@ release: clean
 	bun build --compile --target=bun-linux-arm64 $(SRC) --outfile $(DIST)/$(NAME)-linux-arm64
 	bun build --compile --target=bun-linux-x64   $(SRC) --outfile $(DIST)/$(NAME)-linux-x64
 	bun build --compile --target=bun-windows-x64 $(SRC) --outfile $(DIST)/$(NAME)-windows-x64.exe
-	codesign -s - $(DIST)/$(NAME)-darwin-arm64
-	codesign -s - $(DIST)/$(NAME)-darwin-x64
+	codesign --force -s - $(DIST)/$(NAME)-darwin-arm64
+	codesign --force -s - $(DIST)/$(NAME)-darwin-x64
 	cd $(DIST) && shasum -a 256 $(NAME)-* > SHA256SUMS
 
 # The npm package: src/ built into one JavaScript file for Node, and its tarball. Its
