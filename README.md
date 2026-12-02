@@ -381,9 +381,11 @@ On every push to `main`, the Release workflow keeps a release PR open with the n
 and its CHANGELOG entry. Merging it tags the release, attaches the binaries to the GitHub
 Release, and publishes `@tinify/cli` to npm.
 
-Every push to `main` also builds the binaries and the npm package of that commit, versioned
-`<last release>-dev.<run>+<commit>`. They're kept as the `tinify-<version>` artifact on the
-workflow run.
+Every push to `main` that doesn't cut a release replaces the
+[`unstable`](https://github.com/tinify/tinify-cli/releases/tag/unstable) pre-release with
+the binaries and the npm package of that commit, versioned
+`<last release>-dev+<commit>`, so a fix can be tried before it's released. These
+builds never go to npm.
 
 If uploading or publishing a release fails, run the Release workflow by hand with the
 release's tag. It skips what's already published.
