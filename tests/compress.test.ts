@@ -1210,6 +1210,30 @@ describe("concurrency", () => {
     // Results are reported in input order, not completion order.
     expect(results.map((r) => r.relativePath)).toEqual(["slow.png", "a.png", "b.png", "c.png"]);
   });
+
+  test.each([1, 3])("concurrency: %d keeps that many uploads in flight", async (concurrency) => {
+    const files = ["a.png", "b.png", "c.png", "d.png", "e.png"].map((n) => imageFile(dir, n));
+    let inFlight = 0;
+    let peak = 0;
+    t.default.fromFile.mockImplementation(() => {
+      peak = Math.max(peak, ++inFlight);
+      const toBuffer = async () => {
+        // Lasts until one upload more than allowed is in flight, or 50 ms: long enough
+        // for the allowed ones to overlap.
+        const until = Date.now() + 50;
+        const tooMany = () => inFlight > concurrency;
+        while (!tooMany() && Date.now() < until) await Bun.sleep(1);
+        inFlight--;
+        return new Uint8Array(1);
+      };
+      return { ...t.source, result: () => ({ ...t.result, toBuffer }) } as never;
+    });
+
+    const { results } = await compressFiles(files, opts({ concurrency }));
+
+    expect(results).toHaveLength(5);
+    expect(peak).toBe(concurrency);
+  });
 });
 
 /**

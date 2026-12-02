@@ -49,6 +49,8 @@ export interface CompressOptions {
   record?: CompressedRecord;
   /** Compress images the record knows again; existing results are still skipped. */
   recompress?: boolean;
+  /** How many images are compressed at once, 1 or more. Default 2. */
+  concurrency?: number;
 }
 
 /** Mirrors the Tinify API response shape, plus path metadata for CLI use. */
@@ -101,7 +103,7 @@ export interface CompressSummary {
   stopped?: { reason: string; notProcessed: number };
 }
 
-const CONCURRENCY = 2;
+const DEFAULT_CONCURRENCY = 2;
 
 const NO_OUTPUT: CompressResult["output"] = { size: null, type: null, width: null, height: null };
 
@@ -662,7 +664,7 @@ export async function compressFiles(
     new Promise<void>((settle) => {
       wake = settle;
     });
-  const { signal } = options;
+  const { signal, concurrency = DEFAULT_CONCURRENCY } = options;
   const onAbort = () => wake?.();
   signal?.addEventListener("abort", onAbort, { once: true });
   const running = new Map<Job, Promise<void>>();
@@ -671,7 +673,7 @@ export async function compressFiles(
     while (next < jobs.length) {
       if (signal?.aborted) stopReason ??= "interrupted";
       if (stopReason !== undefined) break;
-      if (running.size >= (probingS3 ? 1 : CONCURRENCY)) {
+      if (running.size >= (probingS3 ? 1 : concurrency)) {
         await sleep();
         continue;
       }

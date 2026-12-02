@@ -51,6 +51,7 @@ describe.each(BUILDS)("%s", (build) => {
     [[], "usage: tinify <files...>"],
     [["a.png", "--convert=tiff"], "invalid format: tiff"],
     [["a.png", "--method=cover"], "--method requires --resize"],
+    [["a.png", "--concurrency=0"], "invalid --concurrency: 0"],
     [["register", "--email=a@b.c"], "Unknown option '--email'"],
     [["a.png", "--convert"], "'--convert <value>' argument missing"],
     [["version", "a.png"], "use ./version"],

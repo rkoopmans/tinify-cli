@@ -110,6 +110,11 @@ describe("argument errors come before any key lookup or file access", () => {
     [["--resize=800x", "--method=cover"], "needs both width and height"],
     [["--resize=800x600", "--method=scale"], "takes one dimension"],
     [["--output=s3://"], "invalid S3 output"],
+    [["--concurrency=0"], "invalid --concurrency: 0"],
+    [["--concurrency=-1"], "invalid --concurrency: -1"],
+    [["--concurrency=1.5"], "invalid --concurrency: 1.5"],
+    [["--concurrency=two"], "invalid --concurrency: two"],
+    [["--concurrency="], "invalid --concurrency: "],
   ])("%p → %s", async (flags, message) => {
     const deps = makeDeps();
     await expect(run(argv("a.png", ...flags), deps)).rejects.toThrow(message);
@@ -189,6 +194,15 @@ describe("compressing", () => {
     const plain = makeDeps();
     await run(argv("a.png"), plain);
     expect(compressOptions(plain).recompress).toBeUndefined();
+  });
+
+  test("--concurrency is passed through as a number; without it, it's left out", async () => {
+    const deps = makeDeps();
+    await run(argv("a.png", "--concurrency=5"), deps);
+    expect(compressOptions(deps).concurrency).toBe(5);
+    const plain = makeDeps();
+    await run(argv("a.png"), plain);
+    expect(compressOptions(plain).concurrency).toBeUndefined();
   });
 
   test.each([[[]], [["--dry-run"]]])(

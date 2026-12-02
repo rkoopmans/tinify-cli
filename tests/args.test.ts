@@ -35,6 +35,7 @@ describe("parseArgs", () => {
     ["--output=a=b", "output", "a=b"],
     ["--resize=800x600", "resize", "800x600"],
     ["--method=cover", "method", "cover"],
+    ["--concurrency=4", "concurrency", "4"],
   ])("%s → %s", (flag, field, value) => {
     expect(parse("img.png", flag)[field]).toBe(value);
   });

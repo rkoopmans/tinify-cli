@@ -38,6 +38,7 @@ Options:
   --convert=<fmt>   Convert to format (see above)
   --output=<path>   Output directory or s3://bucket/path/
   --recompress      Compress images tinify already compressed again
+  --concurrency=<n> Images to compress at once (default 2)
   --dry-run         Show what would be done, without an API key or API calls
   --json            Force JSON output (default in non-TTY)
   --no-progress     Disable progress bar
@@ -65,6 +66,7 @@ const OPTIONS = {
   output: { type: "string" },
   resize: { type: "string" },
   method: { type: "string" },
+  concurrency: { type: "string" },
   key: { type: "string" },
   json: { type: "boolean", default: false },
   "no-progress": { type: "boolean", default: false },
@@ -123,12 +125,15 @@ export function parseArgs(argv: string[]) {
 
 /** Turns the compress flags into options, rejecting bad values before any file or network access. */
 export function buildCompressOptions(args: ParsedArgs): Omit<CompressOptions, "ui"> {
-  const { convert, resize, method, "dry-run": dryRun, recompress } = args;
+  const { convert, resize, method, "dry-run": dryRun, recompress, concurrency } = args;
   if (convert !== undefined && !isConvertFormat(convert)) {
     throw new CliError(`invalid format: ${convert}. Must be one of: ${CONVERT_FORMATS.join(", ")}`);
   }
   if (method !== undefined && resize === undefined) {
     throw new CliError("--method requires --resize");
+  }
+  if (concurrency !== undefined && !/^[1-9]\d*$/.test(concurrency)) {
+    throw new CliError(`invalid --concurrency: ${concurrency}. Must be a whole number, 1 or more`);
   }
   return {
     output: parseOutputTarget(args.output),
@@ -136,6 +141,7 @@ export function buildCompressOptions(args: ParsedArgs): Omit<CompressOptions, "u
     ...(resize !== undefined && { resize: buildResizeOptions(resize, method) }),
     ...(dryRun && { dryRun }),
     ...(recompress && { recompress }),
+    ...(concurrency !== undefined && { concurrency: Number(concurrency) }),
   };
 }
 

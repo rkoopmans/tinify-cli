@@ -299,6 +299,7 @@ Some errors would hit every remaining file, such as an invalid key, a monthly li
 | `--method=METHOD`  | `fit`, `scale`, `cover`, or `thumb`. Requires `--resize` |
 | `--output=PATH`    | Write to a folder, or to `s3://bucket/path/`             |
 | `--recompress`     | Compress images tinify already compressed again          |
+| `--concurrency=N`  | Compress N images at once. Default `2`                   |
 | `--dry-run`        | List what would happen. No API call, no key needed       |
 | `--`               | Treat everything after it as a file name                 |
 | `--json`           | Force JSON output                                        |
