@@ -212,6 +212,41 @@ describe("output collisions", () => {
     expect(t.result.toBuffer).toHaveBeenCalledTimes(1);
   });
 
+  // With more images than uploads in flight, b/pic.* starts after a/pic.avif's result is
+  // written. That file is this run's result for another image, not an earlier result.
+  test("--convert=best: a result this run wrote for another image is a collision, not a skip", async () => {
+    const avif = imageFile(join(dir, "a"), "pic.avif");
+    const other = imageFile(join(dir, "a"), "other.png");
+    const jxl = imageFile(join(dir, "b"), "pic.jxl");
+    t.result.mediaType.mockImplementation(async () => "image/webp");
+    const { results, failures, skipped } = await compressFiles(
+      [avif, other, jxl],
+      opts({ convert: "best", output: join(dir, "out") }),
+    );
+    expect(skipped).toEqual([]);
+    expect(results.map((r) => r.path)).toEqual([avif.filePath, other.filePath]);
+    expect(failures).toHaveLength(1);
+    expect(failures[0]!.path).toBe(jxl.filePath);
+    expect(failures[0]!.message).toContain("output collision");
+  });
+
+  test("--convert=best: a result this run wrote under the image's own name is a collision, not a skip", async () => {
+    // a/pic.avif becomes out/pic.png, which is where b/pic.png looks for an earlier result
+    const avif = imageFile(join(dir, "a"), "pic.avif");
+    const other = imageFile(join(dir, "a"), "other.png");
+    const png = imageFile(join(dir, "b"), "pic.png");
+    t.result.mediaType.mockImplementation(async () => "image/png");
+    const { results, failures, skipped } = await compressFiles(
+      [avif, other, png],
+      opts({ convert: "best", output: join(dir, "out") }),
+    );
+    expect(skipped).toEqual([]);
+    expect(results.map((r) => r.path)).toEqual([avif.filePath, other.filePath]);
+    expect(failures).toHaveLength(1);
+    expect(failures[0]!.path).toBe(png.filePath);
+    expect(failures[0]!.message).toContain("output collision");
+  });
+
   test("IMG_1.JPG and IMG_1.webp under best, no record: both skipped, none uploaded", async () => {
     const jpg = imageFile(dir, "IMG_1.JPG");
     const webp = imageFile(dir, "IMG_1.webp");

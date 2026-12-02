@@ -217,12 +217,14 @@ async function checkWritable(destination: "in-place" | "new", outputPath: string
  * all-uppercase extensions are probed, and the input's own extension is left out (on a
  * case-insensitive disk it would find the input itself). The first that exists (lstat:
  * a dangling symlink counts) decides. When that is also an input, `isBestResult` says
- * which of the two the record knows as a result; without that, they are ambiguous.
+ * which of the two the record knows as a result; without that, they are ambiguous. One
+ * that another input of this run claimed is this run's result, and an output collision.
  */
 async function bestSameName(
   file: ResolvedFile,
   checkPath: string,
   inputs: ReadonlySet<string>,
+  claims: OutputClaims,
   isBestResult: (path: string) => Promise<boolean>,
 ): Promise<SkippedFile | undefined> {
   const path = file.filePath;
@@ -234,6 +236,7 @@ async function bestSameName(
     for (const form of [ext, ext.toUpperCase()]) {
       const candidate = join(folder, stem + form);
       if (!(await lstat(candidate).catch(ignoreMissing))) continue;
+      claims.checkNotClaimed(candidate, file);
       const exists: SkippedFile = { path, outputPath: candidate, reason: "result-exists" };
       if (!inputs.has(resolve(candidate))) return exists;
       const [candidateIsResult, inputIsResult] = await Promise.all([
@@ -367,10 +370,12 @@ async function compressFile(
     const checkPath = job.outputPath ?? resolveOutputPath(file, target);
     const found = await findDestination(checkPath, filePath);
     if (found === "exists") {
+      // Unless another image of this run wrote it.
+      claims.checkNotClaimed(checkPath, file);
       return { skip: { path: filePath, outputPath: checkPath, reason: "result-exists" } };
     }
     if (job.outputPath === null) {
-      const earlier = await bestSameName(file, checkPath, inputs, isBestResult);
+      const earlier = await bestSameName(file, checkPath, inputs, claims, isBestResult);
       if (earlier) return { skip: earlier };
     }
     // Only an image the checks above let through is read: theirs is the reason

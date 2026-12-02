@@ -90,4 +90,17 @@ export class OutputClaims {
     }
     this.owners.set(key, file.filePath);
   }
+
+  /**
+   * Throws OutputCollisionError if another input claimed `output` as its result in this
+   * run, without claiming it. A file found there was written by this run, so it isn't an
+   * earlier result of `file`.
+   */
+  checkNotClaimed(output: string, file: ResolvedFile): void {
+    const key = output.startsWith(S3_SCHEME) ? output : resolve(output);
+    const owner = this.owners.get(key);
+    if (owner !== undefined && owner !== file.filePath && key !== resolve(owner)) {
+      throw new OutputCollisionError(output, relative(process.cwd(), owner));
+    }
+  }
 }
