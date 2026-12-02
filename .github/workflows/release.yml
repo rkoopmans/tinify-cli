@@ -280,5 +280,5 @@ jobs:
           The macOS binaries aren't notarized, so macOS refuses to run one downloaded in a browser: \`xattr -d com.apple.quarantine tinify-darwin-arm64\` (or \`tinify-darwin-x64\` on an Intel Mac) lifts that. The npm package installs with \`npm install -g ./tinify-cli.tgz\`."
           # gh publishes the release only once every file is uploaded.
           gh release create unstable dist/tinify-* dist/SHA256SUMS dist/npm/tinify-cli.tgz \
-            --prerelease --target "$GITHUB_SHA" --title unstable \
+            --prerelease --target "$GITHUB_SHA" --title "$VERSION" \
             --notes "$notes"
