@@ -2,16 +2,18 @@ name: Release
 
 # On every push to main:
 #   - release-please opens or updates a release PR. It reads the Conventional Commit
-#     messages (fix:, feat:, feat!:) since the last release, and bumps the version in
-#     package.json and packages/cli/package.json and adds the changes to CHANGELOG.md to
-#     match.
+#     messages (fix:, feat:, feat!:) since each package's last release, and bumps its
+#     version in package.json and adds the changes to its CHANGELOG.md to match. A
+#     release of packages/core also releases the packages that use it, such as the CLI.
 #   - The binaries and the npm package of HEAD are built with a -dev version and kept as a
 #     workflow artifact, tinify-<version>. The Windows binary is checked on Windows, since
 #     the build runs on macOS; nothing is published unless that check passes.
 #   - Unless the push creates a release, that build replaces the unstable pre-release on
 #     GitHub. Unreleased builds never go to npm.
-# Merging the release PR tags the release cli-v<version> and creates the GitHub Release;
-# the binaries are then attached to it and the npm package is published.
+# Merging the release PR tags each release, such as cli-v<version>, and creates its GitHub
+# Release; the CLI's binaries are then attached to it and its npm package is published.
+# Core's releases are drafts: only their core-v<version> tags matter, and a draft never
+# becomes the "latest" release that the README's download links use.
 #
 # Run it by hand with a release's tag to build and publish that release again, for example
 # after a failed upload or publish. Pick that tag under "Use workflow from" too, so this
@@ -48,8 +50,8 @@ jobs:
       pull-requests: write
       issues: write
     outputs:
-      release_created: ${{ steps.release.outputs.release_created }}
-      tag_name: ${{ steps.release.outputs.tag_name }}
+      release_created: ${{ steps.release.outputs['packages/cli--release_created'] }}
+      tag_name: ${{ steps.release.outputs['packages/cli--tag_name'] }}
     steps:
       - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
         id: release

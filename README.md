@@ -409,9 +409,14 @@ the PR title.
 | `feat!: ...`, or a `BREAKING CHANGE:` footer             | major: 1.0.0 → 2.0.0 |
 | `docs:`, `chore:`, `ci:`, `test:`, `refactor:`, `build:` | no release           |
 
-On every push to `main`, the Release workflow keeps a release PR open with the next version
-and its CHANGELOG entry. Merging it tags the release `cli-v<version>`, attaches the binaries
-to the GitHub Release, and publishes `@tinify/cli` to npm.
+Each package has its own version, tags and `CHANGELOG.md`, and is released by the commits
+that change its folder. A release of `packages/core` also releases the packages that use it,
+with a patch release whose changelog names the new core version. Core's own releases are
+drafts, tagged `core-v<version>`: it isn't published.
+
+On every push to `main`, the Release workflow keeps a release PR open with the next versions
+and their CHANGELOG entries. Merging it tags the CLI's release `cli-v<version>`, attaches the
+binaries to its GitHub Release, and publishes `@tinify/cli` to npm.
 
 Every push to `main` that doesn't cut a release replaces the
 [`unstable`](https://github.com/tinify/tinify-cli/releases/tag/unstable) pre-release with
