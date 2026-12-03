@@ -409,14 +409,16 @@ the PR title.
 | `feat!: ...`, or a `BREAKING CHANGE:` footer             | major: 1.0.0 → 2.0.0 |
 | `docs:`, `chore:`, `ci:`, `test:`, `refactor:`, `build:` | no release           |
 
-Each package has its own version, tags and `CHANGELOG.md`, and is released by the commits
-that change its folder. A release of `packages/core` also releases the packages that use it,
-with a patch release whose changelog names the new core version. Core's own releases are
-drafts, tagged `core-v<version>`: it isn't published.
+Each published package has its own version, tags, `CHANGELOG.md` and release-please config
+in `release-please/`. Its release counts the commits under `packages/`, leaving out those
+that only change another published package, so a change to `packages/core`, which isn't
+published, releases each of them. The CLI's version is in `packages/cli/version.txt` and
+`package.json`; release-please bumps both.
 
-On every push to `main`, the Release workflow keeps a release PR open with the next versions
-and their CHANGELOG entries. Merging it tags the CLI's release `cli-v<version>`, attaches the
-binaries to its GitHub Release, and publishes `@tinify/cli` to npm.
+On every push to `main`, the Release workflow keeps a release PR open with the next version
+and its CHANGELOG entry. Merging it tags the release `cli-v<version>` and creates its GitHub
+Release as a draft. Once the binaries are attached, the release is published, and so is
+`@tinify/cli` on npm.
 
 Every push to `main` that doesn't cut a release replaces the
 [`unstable`](https://github.com/tinify/tinify-cli/releases/tag/unstable) pre-release with
