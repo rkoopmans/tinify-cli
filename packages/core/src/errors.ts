@@ -105,3 +105,14 @@ export class PartialWriteError extends Error {
     this.code = (cause as NodeJS.ErrnoException).code;
   }
 }
+
+/**
+ * An image didn't settle within its deadline (`imageTimeoutMs`). Its upload may have
+ * been accepted, so it may have used a credit. File-specific: the run carries on.
+ */
+export class ImageTimeoutError extends Error {
+  constructor() {
+    super("timed out; it may have used a credit");
+    this.name = "ImageTimeoutError";
+  }
+}

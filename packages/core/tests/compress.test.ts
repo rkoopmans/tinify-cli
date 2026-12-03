@@ -1634,6 +1634,88 @@ describe("graceful stop", () => {
   });
 });
 
+describe("the deadline per image", () => {
+  const compressedBytes = new Uint8Array(1000);
+
+  /** A.png's upload answers when `answer` is called; the others answer at once. */
+  function hangA(): { answer: () => void } {
+    const upload = Promise.withResolvers<Uint8Array>();
+    t.default.fromFile.mockImplementation((path?: string) => {
+      if (basename(path ?? "") !== "a.png") return t.source;
+      const source = {
+        ...t.source,
+        result: () => ({ ...t.result, toBuffer: () => upload.promise }),
+      };
+      return { ...source, convert: () => source } as never;
+    });
+    return { answer: () => upload.resolve(compressedBytes) };
+  }
+
+  test("an upload that never answers fails at its deadline; the next image goes on", async () => {
+    const [a, b] = ["a.png", "b.png"].map((n) => imageFile(dir, n, 5000));
+    hangA();
+    const summary = await compressFiles([a!, b!], opts({ imageTimeoutMs: 50, concurrency: 1 }));
+    expect(summary.failures).toEqual([
+      { path: a!.filePath, message: "timed out; it may have used a credit" },
+    ]);
+    expect(summary.results.map((r) => basename(r.path))).toEqual(["b.png"]);
+    expect(summary.stopped).toBeUndefined();
+  });
+
+  test("a result arriving after the deadline is not written", async () => {
+    const a = imageFile(dir, "a.png", 5000);
+    const before = readFileSync(a.filePath);
+    const late = hangA();
+    const summary = await compressFiles([a], opts({ imageTimeoutMs: 50 }));
+    late.answer();
+    await Bun.sleep(5);
+    expect(summary.failures.map((f) => f.message)).toEqual([
+      "timed out; it may have used a credit",
+    ]);
+    expect(readFileSync(a.filePath)).toEqual(before);
+  });
+
+  test("a write already in progress at the deadline finishes", async () => {
+    const a = imageFile(dir, "a.png", 5000);
+    const realOpen = fsp.open;
+    const writing = Promise.withResolvers<void>();
+    const proceed = Promise.withResolvers<void>();
+    const open = spyOn(fsp, "open").mockImplementation((async (
+      ...args: Parameters<typeof realOpen>
+    ) => {
+      if (args[0] === a.filePath) {
+        writing.resolve();
+        await proceed.promise;
+      }
+      return realOpen(...args);
+    }) as typeof realOpen);
+    try {
+      const run = compressFiles([a], opts({ imageTimeoutMs: 30 }));
+      await writing.promise;
+      await Bun.sleep(60); // well past the deadline
+      proceed.resolve();
+      const summary = await run;
+      expect(summary.failures).toEqual([]);
+      expect(summary.results.map((r) => basename(r.path))).toEqual(["a.png"]);
+      expect(readFileSync(a.filePath)).toEqual(Buffer.from(compressedBytes));
+    } finally {
+      open.mockRestore();
+    }
+  });
+
+  test("no timer is left behind when the run ends", async () => {
+    const a = imageFile(dir, "a.png", 5000);
+    const clear = spyOn(globalThis, "clearTimeout");
+    try {
+      const summary = await compressFiles([a], opts({ imageTimeoutMs: 60_000 }));
+      expect(summary.results).toHaveLength(1);
+      expect(clear).toHaveBeenCalled();
+    } finally {
+      clear.mockRestore();
+    }
+  });
+});
+
 describe("stopping", () => {
   const realOpen = fsp.open;
   let controller: AbortController;

@@ -7,6 +7,7 @@ import tinify from "tinify";
 import { formatBytes } from "./bytes";
 import {
   CliError,
+  ImageTimeoutError,
   OutputCollisionError,
   OutputExistsError,
   OutputIsInputError,
@@ -57,6 +58,12 @@ export interface CompressOptions {
    * the uploads in flight.
    */
   gracefulStop?: AbortSignal;
+  /**
+   * A deadline per image, in ms from its start. An image that hasn't settled by then,
+   * and isn't being written, fails with ImageTimeoutError and the run moves on. Its
+   * request can't be aborted: a late result is thrown away and nothing is written.
+   */
+  imageTimeoutMs?: number;
   /** Failures from finding the files (resolveFiles). Reported first, in argument order. */
   inputFailures?: FileFailure[];
   /**
@@ -163,6 +170,8 @@ interface Job {
   uploading: boolean;
   /** Set once its result is being written: an interrupted run waits for it. */
   writing: boolean;
+  /** Set when the image's deadline passed: its late result must not be written. */
+  abandoned?: boolean;
 }
 
 /** The run was interrupted before this image's upload or write: it is not processed. */
@@ -336,6 +345,7 @@ function isFileSpecific(err: Error): boolean {
     err instanceof OutputIsItselfError
   )
     return true;
+  if (err instanceof ImageTimeoutError) return true;
   if (err instanceof tinify.Error) {
     // 413: too large; 415: not a supported image.
     return err instanceof tinify.ClientError && (err.status === 413 || err.status === 415);
@@ -474,6 +484,7 @@ async function compressFile(
     // and is written once the abort check above has passed; a dry run creates nothing.
     const { skip, copy } = alreadyCompressed;
     if (copy && !options.dryRun) {
+      if (job.abandoned) throw new InterruptedError();
       job.writing = true;
       await writeNew(skip.outputPath, copy, inputMode);
     }
@@ -580,6 +591,7 @@ async function compressFile(
   // write then fails matches nothing, but an image written without its line would be
   // compressed again next time.
   const settings = { resize: options.resize, convert: options.convert };
+  if (job.abandoned) throw new InterruptedError();
   job.writing = true;
   if (unchanged) {
     // Not smaller: the original stays. In place that means writing nothing; elsewhere
@@ -707,10 +719,28 @@ export async function compressFiles(
   // Set once the summary is taken: jobs that settle later change nothing.
   let finished = false;
 
+  // Deadline timers of the jobs still running; none is left behind when the run ends.
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+
   // Never rejects: every error is the image's failure.
   const run = async (job: Job) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const outcome = await compressFile(job, options, claims, inputs, s3);
+      const work = compressFile(job, options, claims, inputs, s3);
+      let attempt: Promise<Awaited<typeof work>> = work;
+      if (options.imageTimeoutMs !== undefined) {
+        const deadline = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            // A write in progress finishes; an interrupted run reports it as interrupted.
+            if (job.writing || options.signal?.aborted) return;
+            job.abandoned = true;
+            reject(new ImageTimeoutError());
+          }, options.imageTimeoutMs);
+          timers.add(timer);
+        });
+        attempt = Promise.race([work, deadline]);
+      }
+      const outcome = await attempt;
       if (finished) return;
       if ("skip" in outcome) {
         skip(job.index, outcome.skip);
@@ -725,6 +755,11 @@ export async function compressFiles(
       const err = toError(e);
       fail(job.index, job.file, err);
       stopReason ??= abortReason(err, probingS3);
+    } finally {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timers.delete(timer);
+      }
     }
   };
 
@@ -777,6 +812,8 @@ export async function compressFiles(
   } finally {
     signal?.removeEventListener("abort", onAbort);
     gracefulStop?.removeEventListener("abort", onAbort);
+    for (const timer of timers) clearTimeout(timer);
+    timers.clear();
   }
 
   // Started but unsettled: interrupted, during its upload if that had begun (it may
