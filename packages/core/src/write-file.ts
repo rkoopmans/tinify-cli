@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { constants, writeSync } from "node:fs";
-import { access, chmod, mkdir, open, realpath, rename, rm, stat } from "node:fs/promises";
+import { access, chmod, link, mkdir, open, realpath, rename, rm, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -55,6 +55,36 @@ export async function writeNew(path: string, data: Uint8Array, mode?: number): P
     await rm(path, { force: true }).catch(() => {});
     throw err;
   }
+}
+
+/**
+ * Like writeNew, but the file appears whole or not at all: a process killed mid-write
+ * leaves at most a hidden temp file, never a broken `path`. Writes and fsyncs a temp
+ * file in the same folder, then hard-links it to `path` (which fails if `path` exists:
+ * OutputExistsError) and deletes the temp file. The temp file is removed on every
+ * failure. Where hard links aren't supported (FAT, exFAT) it falls back to writeNew.
+ */
+export async function writeNewWhole(path: string, data: Uint8Array, mode?: number): Promise<void> {
+  const tmp = join(dirname(path), `.${basename(path)}.${randomUUID()}.tmp`);
+  try {
+    const handle = await open(tmp, "wx", mode);
+    try {
+      await handle.writeFile(data);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    await link(tmp, path);
+  } catch (err) {
+    await rm(tmp, { force: true }).catch(() => {});
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "EEXIST") throw new OutputExistsError(path);
+    if (code === "EPERM" || code === "ENOTSUP" || code === "EOPNOTSUPP") {
+      return writeNew(path, data, mode);
+    }
+    throw err;
+  }
+  await rm(tmp, { force: true });
 }
 
 /** Throws with the errno code if `path` exists and this process may not write to it. */

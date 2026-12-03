@@ -16,13 +16,14 @@ import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
 import { join } from "node:path";
 
-import { FolderNotWritableError, PartialWriteError } from "../src/errors";
+import { FolderNotWritableError, OutputExistsError, PartialWriteError } from "../src/errors";
 import {
   checkFolderWritable,
   writeAll,
   writeFileAtomic,
   writeInPlace,
   writeNew,
+  writeNewWhole,
 } from "../src/write-file";
 import { cleanDir, IS_ROOT, IS_WINDOWS, tempDir } from "./helpers";
 
@@ -336,6 +337,79 @@ describe("writeNew", () => {
       open.mockRestore();
       rm.mockRestore();
     }
+  });
+});
+
+describe("writeNewWhole", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = tempDir();
+  });
+  afterEach(() => cleanDir(dir));
+
+  test("writes the file with its mode; no temp file is left", async () => {
+    const p = join(dir, "out.png");
+    await writeNewWhole(p, Buffer.from("data"), 0o600);
+    expect(readFileSync(p, "utf-8")).toBe("data");
+    if (!IS_WINDOWS) expect(mode(p)).toBe(0o600);
+    expect(readdirSync(dir)).toEqual(["out.png"]);
+  });
+
+  test("an existing file: OutputExistsError, the file kept, no temp file left", async () => {
+    const p = join(dir, "out.png");
+    writeFileSync(p, "keep me");
+    const err = await writeNewWhole(p, Buffer.from("x")).catch((e) => e);
+    expect(err).toBeInstanceOf(OutputExistsError);
+    expect(readFileSync(p, "utf-8")).toBe("keep me");
+    expect(readdirSync(dir)).toEqual(["out.png"]);
+  });
+
+  test("a failed write leaves nothing under the final name", async () => {
+    const p = join(dir, "out.png");
+    const realOpen = fsp.open;
+    const open = spyOn(fsp, "open").mockImplementation((async (
+      ...args: Parameters<typeof realOpen>
+    ) => {
+      const handle = await realOpen(...args);
+      handle.writeFile = () =>
+        Promise.reject(Object.assign(new Error("ENOSPC: no space left"), { code: "ENOSPC" }));
+      return handle;
+    }) as unknown as typeof fsp.open);
+    try {
+      const err = await writeNewWhole(p, Buffer.from("x")).catch((e) => e);
+      expect(err.code).toBe("ENOSPC");
+    } finally {
+      open.mockRestore();
+    }
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  test("where hard links aren't allowed it falls back to a plain new file", async () => {
+    const p = join(dir, "out.png");
+    const link = spyOn(fsp, "link").mockImplementation(() =>
+      Promise.reject(Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" })),
+    );
+    try {
+      await writeNewWhole(p, Buffer.from("data"), 0o644);
+    } finally {
+      link.mockRestore();
+    }
+    expect(readFileSync(p, "utf-8")).toBe("data");
+    expect(readdirSync(dir)).toEqual(["out.png"]);
+  });
+
+  test("any other link failure rethrows and leaves no temp file", async () => {
+    const p = join(dir, "out.png");
+    const link = spyOn(fsp, "link").mockImplementation(() =>
+      Promise.reject(Object.assign(new Error("EIO: i/o error"), { code: "EIO" })),
+    );
+    try {
+      const err = await writeNewWhole(p, Buffer.from("x")).catch((e) => e);
+      expect(err.code).toBe("EIO");
+    } finally {
+      link.mockRestore();
+    }
+    expect(readdirSync(dir)).toEqual([]);
   });
 });
 

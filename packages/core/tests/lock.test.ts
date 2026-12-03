@@ -1,0 +1,106 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+
+import { lockFiles } from "../src/lock";
+import { cleanDir, IS_WINDOWS, tempDir } from "./helpers";
+
+const lockPath = (dir: string, key: string) =>
+  join(dir, `${createHash("sha256").update(key).digest("hex")}.lock`);
+
+describe("lockFiles", () => {
+  let root: string;
+  let dir: string;
+  beforeEach(() => {
+    root = tempDir();
+    dir = join(root, "locks");
+  });
+  afterEach(() => cleanDir(root));
+
+  test("a second lock on the same key waits for the first's release", async () => {
+    const lock = lockFiles(dir);
+    const events: string[] = [];
+    const release1 = await lock("/a/b.png");
+    events.push("1 acquired");
+    const second = lock("/a/b.png").then(async (release2) => {
+      events.push("2 acquired");
+      await release2();
+    });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(events).toEqual(["1 acquired"]);
+    events.push("1 released");
+    await release1();
+    await second;
+    expect(events).toEqual(["1 acquired", "1 released", "2 acquired"]);
+  });
+
+  test("different keys don't wait for each other", async () => {
+    const lock = lockFiles(dir);
+    const release1 = await lock("/a.png");
+    const release2 = await lock("/b.png");
+    await release1();
+    await release2();
+  });
+
+  test("creates the folder, holds the pid in a 0600 file, and release deletes it", async () => {
+    const release = await lockFiles(dir)("/a.png");
+    const path = lockPath(dir, "/a.png");
+    expect(readFileSync(path, "utf-8")).toBe(String(process.pid));
+    if (!IS_WINDOWS) {
+      expect(statSync(path).mode & 0o777).toBe(0o600);
+      expect(statSync(dir).mode & 0o777).toBe(0o700);
+    }
+    await release();
+    expect(readdirSync(dir)).toEqual([]);
+    // A second release, the file being gone already, doesn't throw.
+    await release();
+  });
+
+  test("a lock left by a process that is gone is taken over", async () => {
+    const lock = lockFiles(dir);
+    await (
+      await lock("/warm.png")
+    )(); // creates the folder
+    writeFileSync(lockPath(dir, "/a.png"), "2147483646");
+    const release = await lock("/a.png");
+    expect(readFileSync(lockPath(dir, "/a.png"), "utf-8")).toBe(String(process.pid));
+    await release();
+  });
+
+  test("a lock held by a live process is waited for, even if it isn't ours to signal", async () => {
+    const lock = lockFiles(dir, { retryMs: 5, giveUpMs: 100 });
+    mkdirSync(dir);
+    // pid 1 exists; signalling it from an unprivileged process gives EPERM.
+    writeFileSync(lockPath(dir, "/a.png"), "1");
+    const err = await lock("/a.png").catch((e) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(err.message).toBe("couldn't lock /a.png: another process held it for 0.1 seconds");
+    expect(readFileSync(lockPath(dir, "/a.png"), "utf-8")).toBe("1");
+  });
+
+  test("a lock file with no pid is held while fresh and taken over once 5 s old", async () => {
+    const lock = lockFiles(dir, { retryMs: 5, giveUpMs: 60 });
+    await (
+      await lock("/warm.png")
+    )();
+    const path = lockPath(dir, "/a.png");
+    writeFileSync(path, "");
+    await expect(lock("/a.png")).rejects.toThrow("couldn't lock /a.png");
+
+    const old = new Date(Date.now() - 6000);
+    utimesSync(path, old, old);
+    const release = await lock("/a.png");
+    expect(existsSync(path)).toBe(true);
+    expect(readFileSync(path, "utf-8")).toBe(String(process.pid));
+    await release();
+  });
+});
