@@ -612,8 +612,8 @@ async function compressFile(
     result.height(),
   ]);
 
-  // Before the lock, so an interrupted run doesn't wait for it.
-  if (options.signal?.aborted) throw new InterruptedError();
+  // Before the lock, so an interrupted or abandoned image doesn't wait for it.
+  if (options.signal?.aborted || job.abandoned) throw new InterruptedError();
   // Converting to the format the file already has works like compressing.
   const sameFormat =
     !options.convert ||
@@ -635,8 +635,9 @@ async function compressFile(
   try {
     if (release && original) {
       // Under the lock, the original must still be what was uploaded, where it was.
-      // One that is gone counts as changed.
-      const [now, nowReal] = await Promise.all([readFile(filePath), realPath(filePath)]).catch(
+      // One that is gone counts as changed. What is read is what is written below, by
+      // its real path: a name retargeted after this check can't redirect the write.
+      const [now, nowReal] = await Promise.all([readFile(realBefore), realPath(outputPath)]).catch(
         (err) => {
           if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
           throw err;
@@ -674,10 +675,12 @@ async function compressFile(
       };
     }
     await record?.add(sha256(data), settings);
-    if (destination === "in-place") await writeInPlace(outputPath, data);
+    if (destination === "in-place") await writeInPlace(release ? realBefore : outputPath, data);
     else await writeNewFile(outputPath, data, inputMode);
   } finally {
-    await release?.();
+    // Best effort: a failing release must not change the outcome. A lock left behind
+    // is taken over once this process is gone, or after 10 minutes.
+    await release?.().catch(() => {});
   }
 
   ui.verbose(`Completed ${shown} in ${Math.round(performance.now() - t0)}ms`);
