@@ -34,12 +34,20 @@ export function lockFiles(
     const path = join(dir, `${createHash("sha256").update(key).digest("hex")}.lock`);
     await mkdir(dir, { recursive: true, mode: 0o700 });
     const deadline = Date.now() + giveUpMs;
+    let justReleased = false;
     for (;;) {
       if (await tryCreate(path)) return () => rm(path, { force: true });
       // Another process holds it, or has just released it. Only a missing file means
-      // released; any other read error (EACCES, EISDIR) propagates.
+      // released; any other read error (EACCES, EISDIR) propagates, except on Windows,
+      // where EPERM or EACCES means the file is held or being deleted ("delete pending").
+      let busy = false;
       const holder = await readFile(path, "utf-8").catch((err) => {
-        if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+        const { code } = err as NodeJS.ErrnoException;
+        if (code === "ENOENT") return undefined;
+        if (process.platform === "win32" && (code === "EPERM" || code === "EACCES")) {
+          busy = true;
+          return undefined;
+        }
         throw err;
       });
       if (holder !== undefined && (await isStale(path, holder))) {
@@ -49,7 +57,12 @@ export function lockFiles(
         if ((await readFile(path, "utf-8").catch(() => undefined)) === holder) {
           await rm(path, { force: true });
         }
-      } else if (holder !== undefined) {
+        justReleased = false;
+      } else if (holder === undefined && !busy && !justReleased) {
+        // Released meanwhile: try again at once, but only once in a row.
+        justReleased = true;
+      } else {
+        justReleased = false;
         await sleep(retryMs);
       }
       // Every path round the loop passes the deadline.

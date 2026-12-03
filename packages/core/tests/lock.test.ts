@@ -5,6 +5,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  rmSync,
   statSync,
   utimesSync,
   writeFileSync,
@@ -162,4 +163,71 @@ describe("lockFiles", () => {
     expect(readFileSync(path, "utf-8")).toBe(String(process.pid));
     await release();
   });
+
+  test("on Windows, an EPERM read of a delete-pending lock is retried, not rethrown", async () => {
+    const lock = lockFiles(dir, { retryMs: 5, giveUpMs: 1000 });
+    mkdirSync(dir);
+    const path = lockPath(dir, "/a.png");
+    writeFileSync(path, String(process.pid));
+    const platform = spyOnPlatform("win32");
+    let reads = 0;
+    const readFile = spyOn(fsp, "readFile").mockImplementation((async () => {
+      if (++reads <= 2) {
+        throw Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
+      }
+      rmSync(path);
+      throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+    }) as unknown as typeof fsp.readFile);
+    try {
+      const release = await lock("/a.png");
+      expect(reads).toBe(3);
+      await release();
+    } finally {
+      readFile.mockRestore();
+      platform();
+    }
+  });
+
+  test("on other platforms an EPERM read still rejects", async () => {
+    if (process.platform === "win32") return;
+    const lock = lockFiles(dir, { retryMs: 5, giveUpMs: 100 });
+    mkdirSync(dir);
+    writeFileSync(lockPath(dir, "/a.png"), String(process.pid));
+    const readFile = spyOn(fsp, "readFile").mockImplementation((() =>
+      Promise.reject(
+        Object.assign(new Error("EPERM"), { code: "EPERM" }),
+      )) as unknown as typeof fsp.readFile);
+    try {
+      await expect(lock("/a.png")).rejects.toMatchObject({ code: "EPERM" });
+    } finally {
+      readFile.mockRestore();
+    }
+  });
+
+  test("a lock that keeps vanishing at the read but can't be created doesn't busy-spin", async () => {
+    const lock = lockFiles(dir, { retryMs: 5, giveUpMs: 100 });
+    mkdirSync(dir);
+    const readFile = spyOn(fsp, "readFile").mockImplementation((() =>
+      Promise.reject(
+        Object.assign(new Error("ENOENT"), { code: "ENOENT" }),
+      )) as unknown as typeof fsp.readFile);
+    const open = spyOn(fsp, "open").mockImplementation((() =>
+      Promise.reject(
+        Object.assign(new Error("EEXIST"), { code: "EEXIST" }),
+      )) as unknown as typeof fsp.open);
+    try {
+      await expect(lock("/a.png")).rejects.toThrow("couldn't lock /a.png");
+      // Without a sleep every other round, this would be in the tens of thousands.
+      expect(open.mock.calls.length).toBeLessThan(100);
+    } finally {
+      readFile.mockRestore();
+      open.mockRestore();
+    }
+  });
 });
+
+function spyOnPlatform(value: string): () => void {
+  const original = Object.getOwnPropertyDescriptor(process, "platform")!;
+  Object.defineProperty(process, "platform", { value });
+  return () => Object.defineProperty(process, "platform", original);
+}
