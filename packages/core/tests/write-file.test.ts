@@ -398,16 +398,60 @@ describe("writeNewWhole", () => {
     expect(readdirSync(dir)).toEqual(["out.png"]);
   });
 
-  test("any other link failure rethrows and leaves no temp file", async () => {
+  test("an EISDIR from link (exFAT on Windows) falls back, with the requested mode", async () => {
     const p = join(dir, "out.png");
     const link = spyOn(fsp, "link").mockImplementation(() =>
-      Promise.reject(Object.assign(new Error("EIO: i/o error"), { code: "EIO" })),
+      Promise.reject(Object.assign(new Error("EISDIR: illegal operation"), { code: "EISDIR" })),
     );
+    try {
+      await writeNewWhole(p, Buffer.from("data"), 0o644);
+    } finally {
+      link.mockRestore();
+    }
+    expect(readFileSync(p, "utf-8")).toBe("data");
+    if (!IS_WINDOWS) expect(mode(p)).toBe(0o644);
+    expect(readdirSync(dir)).toEqual(["out.png"]);
+  });
+
+  test("a temp file that can't be deleted after the link doesn't fail the call", async () => {
+    const p = join(dir, "out.png");
+    const realRm = fsp.rm;
+    const rm = spyOn(fsp, "rm").mockImplementation(((path: string, ...rest: unknown[]) =>
+      String(path).endsWith(".tmp")
+        ? Promise.reject(Object.assign(new Error("EBUSY"), { code: "EBUSY" }))
+        : (realRm as Function)(path, ...rest)) as unknown as typeof fsp.rm);
+    try {
+      await writeNewWhole(p, Buffer.from("data"));
+    } finally {
+      rm.mockRestore();
+    }
+    expect(readFileSync(p, "utf-8")).toBe("data");
+  });
+
+  test("a failing sync is rethrown unchanged, even if close fails too, and the temp file goes", async () => {
+    const p = join(dir, "out.png");
+    const realOpen = fsp.open;
+    const open = spyOn(fsp, "open").mockImplementation((async (
+      ...args: Parameters<typeof realOpen>
+    ) => {
+      const handle = await realOpen(...args);
+      const realClose = handle.close.bind(handle);
+      handle.sync = () => Promise.reject(Object.assign(new Error("EIO: sync"), { code: "EIO" }));
+      let first = true;
+      handle.close = async () => {
+        await realClose();
+        if (first) {
+          first = false;
+          throw new Error("close failed");
+        }
+      };
+      return handle;
+    }) as unknown as typeof fsp.open);
     try {
       const err = await writeNewWhole(p, Buffer.from("x")).catch((e) => e);
       expect(err.code).toBe("EIO");
     } finally {
-      link.mockRestore();
+      open.mockRestore();
     }
     expect(readdirSync(dir)).toEqual([]);
   });

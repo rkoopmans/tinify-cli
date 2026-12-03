@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -9,6 +9,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import * as fsp from "node:fs/promises";
 import { join } from "node:path";
 
 import { lockFiles } from "../src/lock";
@@ -76,15 +77,73 @@ describe("lockFiles", () => {
     await release();
   });
 
-  test("a lock held by a live process is waited for, even if it isn't ours to signal", async () => {
+  test("a lock held by a live process is held until the give-up, which names the lock file", async () => {
     const lock = lockFiles(dir, { retryMs: 5, giveUpMs: 100 });
     mkdirSync(dir);
-    // pid 1 exists; signalling it from an unprivileged process gives EPERM.
-    writeFileSync(lockPath(dir, "/a.png"), "1");
+    writeFileSync(lockPath(dir, "/a.png"), String(process.pid));
     const err = await lock("/a.png").catch((e) => e);
     expect(err).toBeInstanceOf(Error);
-    expect(err.message).toBe("couldn't lock /a.png: another process held it for 0.1 seconds");
-    expect(readFileSync(lockPath(dir, "/a.png"), "utf-8")).toBe("1");
+    expect(err.message).toBe(
+      `couldn't lock /a.png: another process held it for 0.1 seconds (lock file ${lockPath(dir, "/a.png")})`,
+    );
+    expect(readFileSync(lockPath(dir, "/a.png"), "utf-8")).toBe(String(process.pid));
+  });
+
+  // Windows has no pid 1: kill gives ESRCH there.
+  test.skipIf(IS_WINDOWS)(
+    "a lock held by a process that isn't ours to signal is held",
+    async () => {
+      const lock = lockFiles(dir, { retryMs: 5, giveUpMs: 100 });
+      mkdirSync(dir);
+      writeFileSync(lockPath(dir, "/a.png"), "1");
+      await expect(lock("/a.png")).rejects.toThrow("couldn't lock /a.png");
+      expect(readFileSync(lockPath(dir, "/a.png"), "utf-8")).toBe("1");
+    },
+  );
+
+  test("a lock file that can't be read rejects instead of spinning", async () => {
+    const lock = lockFiles(dir, { retryMs: 5, giveUpMs: 100 });
+    mkdirSync(dir);
+    writeFileSync(lockPath(dir, "/a.png"), String(process.pid));
+    const readFile = spyOn(fsp, "readFile").mockImplementation((() =>
+      Promise.reject(
+        Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" }),
+      )) as unknown as typeof fsp.readFile);
+    try {
+      const err = await lock("/a.png").catch((e) => e);
+      expect(err.code).toBe("EACCES");
+      expect(readFile.mock.calls.length).toBeLessThan(5);
+    } finally {
+      readFile.mockRestore();
+    }
+  });
+
+  test.each(["0", "99999999999", "-5", "12abc"])(
+    "content %p isn't a pid: the lock is taken over once 5 s old",
+    async (content) => {
+      const lock = lockFiles(dir, { retryMs: 5, giveUpMs: 100 });
+      mkdirSync(dir);
+      const path = lockPath(dir, "/a.png");
+      writeFileSync(path, content);
+      await expect(lock("/a.png")).rejects.toThrow("couldn't lock /a.png");
+      const old = new Date(Date.now() - 6000);
+      utimesSync(path, old, old);
+      await (
+        await lock("/a.png")
+      )();
+    },
+  );
+
+  test("a lock over 10 minutes old is taken over even if its pid is alive", async () => {
+    const lock = lockFiles(dir, { retryMs: 5, giveUpMs: 100 });
+    mkdirSync(dir);
+    const path = lockPath(dir, "/a.png");
+    writeFileSync(path, String(process.pid));
+    const old = new Date(Date.now() - 11 * 60 * 1000);
+    utimesSync(path, old, old);
+    const release = await lock("/a.png");
+    expect(readFileSync(path, "utf-8")).toBe(String(process.pid));
+    await release();
   });
 
   test("a lock file with no pid is held while fresh and taken over once 5 s old", async () => {

@@ -13,6 +13,10 @@ export interface LockTimings {
 // file and writing its pid; it counts as stale once it is this old.
 const EMPTY_LOCK_STALE_MS = 5000;
 
+// Whatever pid it holds, a lock this old is stale.
+const OLD_LOCK_STALE_MS = 10 * 60 * 1000;
+const MAX_PID = 2_147_483_647;
+
 /**
  * Locks between processes, by key (for example an original's real path). Locking
  * creates `<dir>/<sha256(key)>.lock` exclusively, holding this process's pid, and
@@ -32,23 +36,28 @@ export function lockFiles(
     const deadline = Date.now() + giveUpMs;
     for (;;) {
       if (await tryCreate(path)) return () => rm(path, { force: true });
-      const holder = await readFile(path, "utf-8").catch(() => undefined);
-      if (holder === undefined) continue; // released meanwhile: try again at once
-      if (await isStale(path, holder)) {
+      // Another process holds it, or has just released it. Only a missing file means
+      // released; any other read error (EACCES, EISDIR) propagates.
+      const holder = await readFile(path, "utf-8").catch((err) => {
+        if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+        throw err;
+      });
+      if (holder !== undefined && (await isStale(path, holder))) {
         // Delete only if it still holds what we read. Two processes taking over the
         // same stale lock at once can still race: one may delete the other's fresh
         // lock between this check and the rm. Accepted; the window is tiny.
         if ((await readFile(path, "utf-8").catch(() => undefined)) === holder) {
           await rm(path, { force: true });
         }
-        continue;
+      } else if (holder !== undefined) {
+        await sleep(retryMs);
       }
+      // Every path round the loop passes the deadline.
       if (Date.now() >= deadline) {
         throw new Error(
-          `couldn't lock ${key}: another process held it for ${giveUpMs / 1000} seconds`,
+          `couldn't lock ${key}: another process held it for ${giveUpMs / 1000} seconds (lock file ${path})`,
         );
       }
-      await sleep(retryMs);
     }
   };
 }
@@ -58,7 +67,11 @@ async function tryCreate(path: string): Promise<boolean> {
   try {
     handle = await open(path, "wx", 0o600);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "EEXIST") return false;
+    const { code } = err as NodeJS.ErrnoException;
+    if (code === "EEXIST") return false;
+    // On Windows, a lock file being deleted is "delete pending" and opens with EPERM or
+    // EACCES instead of EEXIST: retry until it is gone.
+    if (process.platform === "win32" && (code === "EPERM" || code === "EACCES")) return false;
     throw err;
   }
   try {
@@ -73,16 +86,22 @@ async function tryCreate(path: string): Promise<boolean> {
 }
 
 async function isStale(path: string, holder: string): Promise<boolean> {
+  const info = await stat(path).catch(() => undefined);
+  if (!info) return false;
+  const age = Date.now() - info.mtimeMs;
+  // Locks are held for milliseconds, and pids are reused (after a reboot, say).
+  if (age > OLD_LOCK_STALE_MS) return true;
   const text = holder.trim();
-  if (/^\d+$/.test(text)) {
+  const pid = /^\d+$/.test(text) ? Number(text) : 0;
+  if (pid >= 1 && pid <= MAX_PID) {
     try {
-      process.kill(Number(text), 0);
+      process.kill(pid, 0);
       return false;
     } catch (err) {
       // EPERM: the process exists, it just isn't ours to signal.
       return (err as NodeJS.ErrnoException).code === "ESRCH";
     }
   }
-  const info = await stat(path).catch(() => undefined);
-  return info !== undefined && Date.now() - info.mtimeMs > EMPTY_LOCK_STALE_MS;
+  // Not a pid (empty, garbled, 0, too large): see EMPTY_LOCK_STALE_MS.
+  return age > EMPTY_LOCK_STALE_MS;
 }

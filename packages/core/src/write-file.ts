@@ -62,7 +62,7 @@ export async function writeNew(path: string, data: Uint8Array, mode?: number): P
  * leaves at most a hidden temp file, never a broken `path`. Writes and fsyncs a temp
  * file in the same folder, then hard-links it to `path` (which fails if `path` exists:
  * OutputExistsError) and deletes the temp file. The temp file is removed on every
- * failure. Where hard links aren't supported (FAT, exFAT) it falls back to writeNew.
+ * failure. If `link` fails for any other reason, it falls back to writeNew.
  */
 export async function writeNewWhole(path: string, data: Uint8Array, mode?: number): Promise<void> {
   const tmp = join(dirname(path), `.${basename(path)}.${randomUUID()}.tmp`);
@@ -71,20 +71,28 @@ export async function writeNewWhole(path: string, data: Uint8Array, mode?: numbe
     try {
       await handle.writeFile(data);
       await handle.sync();
-    } finally {
-      await handle.close();
+    } catch (err) {
+      await handle.close().catch(() => {});
+      throw err;
     }
+    await handle.close();
+  } catch (err) {
+    await rm(tmp, { force: true }).catch(() => {});
+    throw err;
+  }
+  try {
     await link(tmp, path);
   } catch (err) {
     await rm(tmp, { force: true }).catch(() => {});
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code === "EEXIST") throw new OutputExistsError(path);
-    if (code === "EPERM" || code === "ENOTSUP" || code === "EOPNOTSUPP") {
-      return writeNew(path, data, mode);
-    }
-    throw err;
+    if ((err as NodeJS.ErrnoException).code === "EEXIST") throw new OutputExistsError(path);
+    // Any other failure: the filesystem may not support hard links (FAT and exFAT give
+    // EPERM, ENOTSUP, EOPNOTSUPP or EISDIR; some FUSE filesystems ENOSYS). writeNew
+    // reproduces genuine errors (EACCES, ENOSPC) by itself.
+    return writeNew(path, data, mode);
   }
-  await rm(tmp, { force: true });
+  // The file is whole under its final name; a temp file that can't be deleted (antivirus
+  // holding it, say) must not fail the call.
+  await rm(tmp, { force: true }).catch(() => {});
 }
 
 /** Throws with the errno code if `path` exists and this process may not write to it. */
