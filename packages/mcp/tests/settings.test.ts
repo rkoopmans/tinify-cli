@@ -1,0 +1,57 @@
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+
+import { settings } from "../src/settings";
+
+let warnings: string[];
+let spy: ReturnType<typeof spyOn>;
+beforeEach(() => {
+  warnings = [];
+  spy = spyOn(process.stderr, "write").mockImplementation(((chunk: string) => {
+    warnings.push(String(chunk));
+    return true;
+  }) as never);
+});
+afterEach(() => spy.mockRestore());
+
+test("defaults: 40 s wait, 600 s per image", () => {
+  expect(settings({})).toEqual({ waitMs: 40_000, imageTimeoutMs: 600_000 });
+  expect(warnings).toEqual([]);
+});
+
+test("values come from the environment, in seconds", () => {
+  const env = { TINIFY_MCP_WAIT_SECONDS: "5", TINIFY_MCP_IMAGE_TIMEOUT_SECONDS: "1.5" };
+  expect(settings(env)).toEqual({ waitMs: 5_000, imageTimeoutMs: 1_500 });
+  expect(warnings).toEqual([]);
+});
+
+test.each(["0", "-3", "abc", "", "Infinity", "NaN", "9999999999", "2147484"])(
+  "nonsense %p falls back to the default with one warning",
+  (value) => {
+    const out = settings({ TINIFY_MCP_WAIT_SECONDS: value });
+    expect(out.waitMs).toBe(40_000);
+    if (value === "") {
+      expect(warnings).toEqual([]);
+    } else {
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain("TINIFY_MCP_WAIT_SECONDS");
+      expect(warnings[0]).toContain(value);
+    }
+  },
+);
+
+test("the upper bound is the largest setTimeout delay: 2147483 s is accepted, 2147484 is not", () => {
+  expect(settings({ TINIFY_MCP_IMAGE_TIMEOUT_SECONDS: "2147483" }).imageTimeoutMs).toBe(
+    2_147_483_000,
+  );
+  expect(settings({ TINIFY_MCP_IMAGE_TIMEOUT_SECONDS: "2147483.647" }).imageTimeoutMs).toBe(
+    2_147_483_647,
+  );
+  expect(settings({ TINIFY_MCP_IMAGE_TIMEOUT_SECONDS: "2147483.648" }).imageTimeoutMs).toBe(
+    600_000,
+  );
+});
+
+test("a bad image timeout names its own variable", () => {
+  settings({ TINIFY_MCP_IMAGE_TIMEOUT_SECONDS: "soon" });
+  expect(warnings[0]).toContain("TINIFY_MCP_IMAGE_TIMEOUT_SECONDS");
+});
