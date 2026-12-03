@@ -1916,6 +1916,31 @@ describe("neverWriteInput", () => {
     ]);
   });
 
+  test("best without an output folder: uploaded, and a different format is written beside the input", async () => {
+    const photo = imageFile(dir, "photo.png", 5000);
+    t.result.mediaType.mockImplementation(async () => "image/webp");
+    const { results, failures } = await compressFiles(
+      [photo],
+      opts({ convert: "best", neverWriteInput: true }),
+    );
+    expect(failures).toEqual([]);
+    expect(results[0]!.outputPath).toBe(join(dir, "photo.webp"));
+    expect(existsSync(join(dir, "photo.webp"))).toBe(true);
+    expect(readFileSync(photo.filePath)).toEqual(Buffer.alloc(5000));
+  });
+
+  test("best answering the input's own format: a failure, the original untouched", async () => {
+    const photo = imageFile(dir, "photo.png", 5000);
+    t.result.mediaType.mockImplementation(async () => "image/png");
+    const { results, failures } = await compressFiles(
+      [photo],
+      opts({ convert: "best", neverWriteInput: true }),
+    );
+    expect(results).toEqual([]);
+    expect(failures).toHaveLength(1);
+    expect(readFileSync(photo.filePath)).toEqual(Buffer.alloc(5000));
+  });
+
   test("off by default: the input is replaced", async () => {
     const photo = imageFile(dir, "photo.png", 5000);
     const summary = await compressFiles([photo], opts());

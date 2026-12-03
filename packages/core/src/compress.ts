@@ -432,7 +432,7 @@ async function compressFile(
       claims.checkNotClaimed(checkPath, file);
       return { skip: { path: filePath, outputPath: checkPath, reason: "result-exists" } };
     }
-    if (found === "in-place" && options.neverWriteInput)
+    if (found === "in-place" && options.neverWriteInput && job.outputPath !== null)
       return { skip: { path: filePath, outputPath: filePath, reason: "would-replace-input" } };
     if (found === "in-place" && target.kind === "dir") throw new OutputIsItselfError();
     if (job.outputPath === null) {
@@ -541,7 +541,10 @@ async function compressFile(
     const found = await findDestination(outputPath, filePath);
     // A folder --output that leads back to the image is refused before the
     // upload; here the credit is spent, so it's refused like any file in the way.
-    if (found === "exists" || (found === "in-place" && target.kind === "dir")) {
+    if (
+      found === "exists" ||
+      (found === "in-place" && (target.kind === "dir" || options.neverWriteInput))
+    ) {
       throw new OutputExistsError(outputPath);
     }
     await checkWritable(found, outputPath);
