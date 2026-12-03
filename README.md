@@ -420,7 +420,8 @@ the binaries and the npm package of that commit, versioned
 builds never go to npm.
 
 If uploading or publishing a release fails, run the Release workflow by hand with the
-release's tag. It skips what's already published.
+release's tag, and pick that tag under "Use workflow from" too, so the workflow matches
+the release's files. It skips what's already published.
 
 ## License
 

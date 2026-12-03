@@ -14,9 +14,10 @@ name: Release
 # then attached to it and the npm package is published.
 #
 # Run it by hand with a release's tag to build and publish that release again, for example
-# after a failed upload or publish. What is already published is kept: only missing
-# binaries are uploaded, replacing what a failed upload left behind, and SHA256SUMS is
-# made from the binaries on the release.
+# after a failed upload or publish. Pick that tag under "Use workflow from" too, so this
+# file matches the release's files: older releases, such as v1.0.0, have no packages/cli.
+# What is already published is kept: only missing binaries are uploaded, replacing what a
+# failed upload left behind, and SHA256SUMS is made from the binaries on the release.
 
 on:
   push:
@@ -24,7 +25,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Tag of an existing GitHub Release, e.g. v1.0.0
+        description: Tag of an existing GitHub Release, e.g. v1.0.0. Pick it under "Use workflow from" too.
         required: true
         type: string
 
