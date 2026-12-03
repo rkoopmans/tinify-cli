@@ -200,15 +200,20 @@ function checkS3Output(target: S3Target, files: ResolvedFile[], options: Compres
  */
 async function checkOutputDir(dir: string, dryRun: boolean): Promise<void> {
   const info = await stat(dir).catch(() => undefined);
-  if (info && !info.isDirectory()) throw new CliError(`--output=${dir} is a file, not a folder`);
+  if (info && !info.isDirectory())
+    throw new CliError(`--output=${dir} is a file, not a folder`, 1, "output-is-file");
   if (!info) {
     if (dryRun) return;
     await mkdir(dir, { recursive: true }).catch((err: Error) => {
-      throw new CliError(`--output=${dir} can't be created: ${err.message}`);
+      throw new CliError(
+        `--output=${dir} can't be created: ${err.message}`,
+        1,
+        "output-not-creatable",
+      );
     });
   }
   await access(dir, constants.W_OK).catch(() => {
-    throw new CliError(`--output=${dir} is not writable`);
+    throw new CliError(`--output=${dir} is not writable`, 1, "output-not-writable");
   });
 }
 

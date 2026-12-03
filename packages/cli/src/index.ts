@@ -12,6 +12,7 @@ import { setApiEndpoint } from "@tinify/core/endpoint";
 import { CliError } from "@tinify/core/errors";
 import { resolveFiles } from "@tinify/core/files";
 import { CONVERT_FORMATS, CONVERT_HELP, isConvertFormat } from "@tinify/core/formats";
+import { validateKey } from "@tinify/core/key";
 import { parseOutputTarget } from "@tinify/core/output";
 import { type CompressedRecord, loadRecord } from "@tinify/core/record";
 import { buildResizeOptions, RESIZE_HELP } from "@tinify/core/resize";
@@ -150,18 +151,6 @@ export function buildCompressOptions(args: ParsedArgs): Omit<CompressOptions, "u
     ...(recompress && { recompress }),
     ...(concurrency !== undefined && { concurrency: Number(concurrency) }),
   };
-}
-
-/** Checks the key with Tinify before any upload. The request does not count as a compression. */
-async function validateKey(): Promise<void> {
-  try {
-    await tinify.validate();
-  } catch (err) {
-    if (err instanceof tinify.AccountError) {
-      throw new CliError(`API key rejected by Tinify: ${err.message}`);
-    }
-    throw new CliError(`could not validate the API key: ${(err as Error).message}`);
-  }
 }
 
 export interface Deps {

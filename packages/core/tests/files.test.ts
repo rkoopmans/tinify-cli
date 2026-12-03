@@ -82,6 +82,13 @@ describe("resolveFiles", () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("unsupported format"));
   });
 
+  test("a missing named path has code path-not-found; nothing found has code no-images", async () => {
+    const missing = await resolveFiles([join(dir, "nope.png")], warn).catch((e) => e);
+    expect(missing.code).toBe("path-not-found");
+    const empty = await resolveFiles([touchFile(dir, "notes.txt")], warn).catch((e) => e);
+    expect(empty.code).toBe("no-images");
+  });
+
   describe("a named path that doesn't exist", () => {
     const stopped = "a path you named doesn't exist; nothing was compressed";
 

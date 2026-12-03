@@ -254,7 +254,11 @@ export async function resolveFiles(
       PLAIN_PATH.test(out)
         ? `. To write the results to ${out}, use --output=${out}`
         : "";
-    throw new CliError(`a path you named doesn't exist; nothing was compressed${hint}`);
+    throw new CliError(
+      `a path you named doesn't exist; nothing was compressed${hint}`,
+      1,
+      "path-not-found",
+    );
   }
 
   for (const { input, absPath, info } of named) {
@@ -298,7 +302,7 @@ export async function resolveFiles(
 
   if (found.size === 0) {
     for (const f of failures) warn(`tinify: ${displayPath(f.path)}: ${f.message}`);
-    throw new CliError("no valid image files found");
+    throw new CliError("no valid image files found", 1, "no-images");
   }
   // Paths below the folder the named paths share keep their folders: one/logo.png and
   // two/logo.png stay apart under --output.

@@ -1,11 +1,27 @@
+import { relative } from "node:path";
+
+/** Machine-readable reasons for the user errors a front end may want to word itself. */
+export type ErrorCode =
+  | "path-not-found"
+  | "no-images"
+  | "output-is-file"
+  | "output-not-creatable"
+  | "output-not-writable"
+  | "no-key"
+  | "key-unreadable"
+  | "key-rejected"
+  | "key-check-failed";
+
 /**
  * An error whose message is written for the user. Library code throws it
  * instead of calling `process.exit`; only `main()` decides how the process ends.
+ * `code`, when set, names the reason for callers that don't show `message` as is.
  */
 export class CliError extends Error {
   constructor(
     message: string,
     readonly exitCode = 1,
+    readonly code?: ErrorCode,
   ) {
     super(message);
     this.name = "CliError";
@@ -63,10 +79,15 @@ export class OutputIsItselfError extends Error {
   }
 }
 
-/** Two inputs would write the same result. The second fails. */
+/** Two inputs would write the same result. The second fails. `owner` is the first input's full path. */
 export class OutputCollisionError extends Error {
-  constructor(output: string, owner: string) {
-    super(`output collision: ${output} is also the output of ${owner}; refusing to overwrite it`);
+  constructor(
+    output: string,
+    readonly owner: string,
+  ) {
+    super(
+      `output collision: ${output} is also the output of ${relative(process.cwd(), owner)}; refusing to overwrite it`,
+    );
     this.name = "OutputCollisionError";
   }
 }

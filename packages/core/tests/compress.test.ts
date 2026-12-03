@@ -923,6 +923,42 @@ describe("dry run", () => {
 });
 
 describe("local destination is checked before anything is uploaded", () => {
+  test("--output that is a file: CliError code output-is-file", async () => {
+    const out = join(dir, "out.txt");
+    writeFileSync(out, "not a folder");
+    const err = await compressFiles([imageFile(dir, "a.png")], opts({ output: out })).catch(
+      (e) => e,
+    );
+    expect(err.code).toBe("output-is-file");
+  });
+
+  test("--output that can't be created: CliError code output-not-creatable", async () => {
+    const blocker = join(dir, "blocker");
+    writeFileSync(blocker, "a file");
+    const err = await compressFiles(
+      [imageFile(dir, "a.png")],
+      opts({ output: join(blocker, "sub") }),
+    ).catch((e) => e);
+    expect(err.code).toBe("output-not-creatable");
+  });
+
+  test.skipIf(IS_ROOT || IS_WINDOWS)(
+    "--output that is not writable: CliError code output-not-writable",
+    async () => {
+      const out = join(dir, "locked");
+      mkdirSync(out);
+      chmodSync(out, 0o500);
+      try {
+        const err = await compressFiles([imageFile(dir, "a.png")], opts({ output: out })).catch(
+          (e) => e,
+        );
+        expect(err.code).toBe("output-not-writable");
+      } finally {
+        chmodSync(out, 0o700);
+      }
+    },
+  );
+
   test.each([false, true])("--output names a file (dry run: %p) → CliError", async (dryRun) => {
     const out = join(dir, "out.txt");
     writeFileSync(out, "not a folder");
