@@ -7,6 +7,8 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync as fsRealpath,
+  rmSync as fsRm,
   statSync,
   symlinkSync,
   writeFileSync,
@@ -31,6 +33,7 @@ mock.module("tinify", () => tinifyMock);
 
 import { type CompressOptions, compressFiles } from "../src/compress";
 import { CliError } from "../src/errors";
+import { lockFiles } from "../src/lock";
 import { parseOutputTarget } from "../src/output";
 import { loadRecord, sha256 } from "../src/record";
 
@@ -2197,5 +2200,198 @@ describe("neverWriteInput", () => {
     const summary = await compressFiles([photo], opts());
     expect(summary.skipped).toEqual([]);
     expect(t.default.fromFile).toHaveBeenCalled();
+  });
+});
+
+/** An image with non-zero content, bigger than what the mock compresses it to. */
+function image(name: string, fill = 7) {
+  const file = imageFile(dir, name, 5000);
+  writeFileSync(file.filePath, Buffer.alloc(5000, fill));
+  return file;
+}
+describe("safeWrites", () => {
+  const CHANGED = "changed while compressing, so it wasn't replaced; its result was dropped";
+  const compressedBytes = new Uint8Array(1000).fill(9);
+  let locks: string;
+
+  beforeEach(() => {
+    locks = join(dir, "locks");
+    t.result.toBuffer.mockImplementation(() => Promise.resolve(compressedBytes));
+  });
+
+  const safeOpts = (overrides: Parameters<typeof opts>[0] = {}) =>
+    opts({ ...overrides, safeWrites: { lock: lockFiles(locks) } });
+
+  test("uploads the bytes it read, not a second read of the path", async () => {
+    const photo = image("photo.png");
+    const { results } = await compressFiles([photo], safeOpts());
+    expect(results).toHaveLength(1);
+    expect(t.default.fromFile).not.toHaveBeenCalled();
+    expect(t.default.fromBuffer).toHaveBeenCalledTimes(1);
+    expect(Buffer.from(t.default.fromBuffer.mock.calls[0]![0]!)).toEqual(Buffer.alloc(5000, 7));
+    expect(readFileSync(photo.filePath)).toEqual(Buffer.from(compressedBytes));
+  });
+
+  test("an original edited during the upload is not replaced", async () => {
+    const photo = image("photo.png");
+    const editedBytes = Buffer.alloc(3000, 5);
+    t.result.toBuffer.mockImplementation(async () => {
+      writeFileSync(photo.filePath, editedBytes);
+      return compressedBytes;
+    });
+    const rec = await record();
+    const summary = await compressFiles([photo], safeOpts({ record: rec }));
+    expect(summary.results).toEqual([]);
+    expect(summary.failures).toEqual([{ path: photo.filePath, message: CHANGED }]);
+    expect(summary.stopped).toBeUndefined();
+    expect(readFileSync(photo.filePath)).toEqual(editedBytes);
+    // Not recorded: the record line is added only for what is written.
+    expect(rec.has(sha256(compressedBytes), {})).toBe(false);
+  });
+
+  test("an original deleted during the upload counts as changed", async () => {
+    const photo = image("photo.png");
+    t.result.toBuffer.mockImplementation(async () => {
+      fsRm(photo.filePath);
+      return compressedBytes;
+    });
+    const summary = await compressFiles([photo], safeOpts());
+    expect(summary.failures).toEqual([{ path: photo.filePath, message: CHANGED }]);
+    expect(existsSync(photo.filePath)).toBe(false);
+  });
+
+  test.skipIf(IS_WINDOWS)(
+    "a walked symlink retargeted during the upload is not written through",
+    async () => {
+      const first = image("first.png");
+      const second = image("second.png"); // the same bytes: only the real path differs
+      const link = join(dir, "link.png");
+      symlinkSync(first.filePath, link);
+      t.result.toBuffer.mockImplementation(async () => {
+        fsRm(link);
+        symlinkSync(second.filePath, link);
+        return compressedBytes;
+      });
+      const summary = await compressFiles(
+        [{ filePath: link, relativePath: "link.png" }],
+        safeOpts(),
+      );
+      expect(summary.failures).toEqual([{ path: link, message: CHANGED }]);
+      expect(readFileSync(first.filePath)).toEqual(Buffer.alloc(5000, 7));
+      expect(readFileSync(second.filePath)).toEqual(Buffer.alloc(5000, 7));
+    },
+  );
+
+  test("two runs replacing the same original at once: one writes, the other finds it changed", async () => {
+    const photo = image("photo.png");
+    // Both upload before either writes.
+    const bothUploaded = Promise.withResolvers<void>();
+    let uploads = 0;
+    t.result.toBuffer.mockImplementation(async () => {
+      if (++uploads === 2) bothUploaded.resolve();
+      await bothUploaded.promise;
+      return compressedBytes;
+    });
+    const run = () => compressFiles([photo], safeOpts());
+    const [one, two] = await Promise.all([run(), run()]);
+    expect(one.results.length + two.results.length).toBe(1);
+    expect([...one.failures, ...two.failures].map((f) => f.message)).toEqual([CHANGED]);
+    expect(readFileSync(photo.filePath)).toEqual(Buffer.from(compressedBytes));
+  });
+
+  test("the lock is released after a write, and after a changed original", async () => {
+    const photo = image("photo.png");
+    const release = mock(() => Promise.resolve());
+    const lock = mock((_key: string) => Promise.resolve(release));
+    await compressFiles([photo], opts({ safeWrites: { lock } }));
+    expect(lock).toHaveBeenCalledWith(fsRealpath(photo.filePath));
+    expect(release).toHaveBeenCalledTimes(1);
+    writeFileSync(photo.filePath, Buffer.alloc(5000, 7)); // big again, so it is replaced
+    t.result.toBuffer.mockImplementation(async () => {
+      writeFileSync(photo.filePath, Buffer.alloc(3000, 5));
+      return compressedBytes;
+    });
+    await compressFiles([photo], opts({ safeWrites: { lock } }));
+    expect(release).toHaveBeenCalledTimes(2);
+  });
+
+  test("a result that isn't smaller writes nothing in place, and takes no lock", async () => {
+    const photo = image("photo.png");
+    t.result.toBuffer.mockImplementation(async () => new Uint8Array(6000).fill(9));
+    const lock = mock((_key: string) => Promise.resolve(async () => {}));
+    const { results } = await compressFiles([photo], opts({ safeWrites: { lock } }));
+    expect(results[0]!.unchanged).toBe(true);
+    expect(lock).not.toHaveBeenCalled();
+    expect(readFileSync(photo.filePath)).toEqual(Buffer.alloc(5000, 7));
+  });
+
+  test("an image abandoned while waiting for the lock is not written, and its lock is released", async () => {
+    const photo = image("photo.png");
+    const held = Promise.withResolvers<void>();
+    const release = mock(() => Promise.resolve());
+    const lock = mock(async (_key: string) => {
+      await held.promise;
+      return release;
+    });
+    const summary = await compressFiles(
+      [photo],
+      opts({ safeWrites: { lock }, imageTimeoutMs: 100 }),
+    );
+    expect(summary.failures.map((f) => f.message)).toEqual([
+      "timed out; it may have used a credit",
+    ]);
+    held.resolve();
+    await Bun.sleep(50);
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(readFileSync(photo.filePath)).toEqual(Buffer.alloc(5000, 7));
+  });
+
+  test("a lock that can't be taken fails that image only", async () => {
+    const [a, b] = [image("a.png"), image("b.png")];
+    const lock = mock(async (key: string) => {
+      if (key.endsWith("a.png")) throw new Error("gave up waiting for the lock");
+      return async () => {};
+    });
+    const summary = await compressFiles([a, b], opts({ safeWrites: { lock }, concurrency: 1 }));
+    expect(summary.failures).toEqual([
+      { path: a.filePath, message: "gave up waiting for the lock" },
+    ]);
+    expect(summary.results.map((r) => basename(r.path))).toEqual(["b.png"]);
+    expect(summary.stopped).toBeUndefined();
+  });
+
+  test("new results are written whole: a failed write leaves no file", async () => {
+    const photo = image("photo.png");
+    const realOpen = fsp.open;
+    const open = spyOn(fsp, "open").mockImplementation((async (
+      ...args: Parameters<typeof realOpen>
+    ) => {
+      const handle = await realOpen(...args);
+      handle.writeFile = async () => {
+        await handle.write(new Uint8Array(10));
+        throw Object.assign(new Error("disk is flaky"), { code: "EIO" });
+      };
+      return handle;
+    }) as typeof realOpen);
+    try {
+      const summary = await compressFiles([photo], safeOpts({ output: join(dir, "out") }));
+      expect(summary.failures).toHaveLength(1);
+      expect(existsSync(join(dir, "out", "photo.png"))).toBe(false);
+      expect(readdirSync(join(dir, "out"))).toEqual([]);
+    } finally {
+      open.mockRestore();
+    }
+  });
+
+  test("a new result's file that exists by then is refused, not overwritten", async () => {
+    const photo = image("photo.png");
+    mkdirSync(join(dir, "out"));
+    t.result.toBuffer.mockImplementation(async () => {
+      writeFileSync(join(dir, "out", "photo.png"), "theirs");
+      return compressedBytes;
+    });
+    const summary = await compressFiles([photo], safeOpts({ output: join(dir, "out") }));
+    expect(summary.failures).toHaveLength(1);
+    expect(readFileSync(join(dir, "out", "photo.png"), "utf-8")).toBe("theirs");
   });
 });

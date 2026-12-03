@@ -6,6 +6,7 @@ import tinify from "tinify";
 
 import { formatBytes } from "./bytes";
 import {
+  ChangedWhileCompressingError,
   CliError,
   ImageTimeoutError,
   OutputCollisionError,
@@ -33,7 +34,13 @@ import {
 import { type CompressedRecord, type RecordQuery, sha256 } from "./record";
 import type { ResizeOptions } from "./resize";
 import { type S3Credentials, s3Credentials } from "./s3";
-import { checkFileWritable, checkFolderWritable, writeInPlace, writeNew } from "./write-file";
+import {
+  checkFileWritable,
+  checkFolderWritable,
+  writeInPlace,
+  writeNew,
+  writeNewWhole,
+} from "./write-file";
 
 export interface CompressOptions {
   output: OutputTarget;
@@ -76,6 +83,20 @@ export interface CompressOptions {
   recompress?: boolean;
   /** How many images are compressed at once, 1 or more. Default 2. */
   concurrency?: number;
+  /**
+   * For callers other processes may write alongside. Each image is uploaded from the
+   * bytes read once beforehand, not from a second read of the path. An original is
+   * replaced only if, under `lock`, it is still those bytes at the same real path, or
+   * ChangedWhileCompressingError. New files are written whole, so a failed write leaves
+   * no file. Without it, none of this is done.
+   */
+  safeWrites?: SafeWrites;
+}
+
+/** Locks by key between runs, for example `lockFiles(dir)`. */
+export interface SafeWrites {
+  /** Resolves once the lock is held, with the function that releases it. */
+  lock(key: string): Promise<() => Promise<void>>;
 }
 
 export type SummaryOptions = Pick<CompressOptions, "dryRun" | "output" | "convert" | "resize">;
@@ -346,7 +367,7 @@ function isFileSpecific(err: Error): boolean {
     err instanceof OutputIsItselfError
   )
     return true;
-  if (err instanceof ImageTimeoutError) return true;
+  if (err instanceof ImageTimeoutError || err instanceof ChangedWhileCompressingError) return true;
   if (err instanceof tinify.Error) {
     // 413: too large; 415: not a supported image.
     return err instanceof tinify.ClientError && (err.status === 413 || err.status === 415);
@@ -416,7 +437,9 @@ async function compressFile(
   const { file } = job;
   const { filePath, relativePath } = file;
   const shown = displayPath(filePath);
-  const { ui } = options;
+  const { ui, safeWrites } = options;
+  // Where a new file is written: whole with safeWrites, so a failed write leaves no file.
+  const writeNewFile = safeWrites ? writeNewWhole : writeNew;
   const target = options.output;
   const stats = await stat(filePath);
   const inputMode = stats.mode & 0o777;
@@ -488,7 +511,7 @@ async function compressFile(
     if (copy && !options.dryRun) {
       if (job.abandoned) throw new InterruptedError();
       job.writing = true;
-      await writeNew(skip.outputPath, copy, inputMode);
+      await writeNewFile(skip.outputPath, copy, inputMode);
     }
     return { skip };
   }
@@ -509,7 +532,17 @@ async function compressFile(
   const t0 = performance.now();
   ui.verbose(`Uploading ${shown} (${formatBytes(input.size)})`);
   job.uploading = true;
-  let source = tinify.fromFile(filePath);
+  let source: ReturnType<typeof tinify.fromFile>;
+  // Where the original really is, as of the bytes uploaded: what the lock is keyed by.
+  let realBefore = filePath;
+  if (safeWrites) {
+    // The upload and the record's hash use the one read, so the check before replacing
+    // the original compares against exactly what was compressed.
+    original ??= await readFile(filePath);
+    hash ??= sha256(original);
+    realBefore = await realPath(filePath);
+    source = tinify.fromBuffer(original);
+  } else source = tinify.fromFile(filePath);
 
   if (options.convert) {
     source = source.convert({ type: convertMime(options.convert) });
@@ -579,8 +612,7 @@ async function compressFile(
     result.height(),
   ]);
 
-  // Once the write starts, nothing but the write is left, and an interrupted run waits
-  // for it: no image is left half-written. Before that, an interruption drops the result.
+  // Before the lock, so an interrupted run doesn't wait for it.
   if (options.signal?.aborted) throw new InterruptedError();
   // Converting to the format the file already has works like compressing.
   const sameFormat =
@@ -593,34 +625,60 @@ async function compressFile(
   // write then fails matches nothing, but an image written without its line would be
   // compressed again next time.
   const settings = { resize: options.resize, convert: options.convert };
-  if (job.abandoned) throw new InterruptedError();
-  job.writing = true;
-  if (unchanged) {
-    // Not smaller: the original stays. In place that means writing nothing; elsewhere
-    // the new file is a copy of the original.
-    original ??= await readFile(filePath);
-    await record?.add(hash ?? sha256(original), settings);
-    if (destination === "new") await writeNew(outputPath, original, inputMode);
-    ui.verbose(`Completed ${shown} in ${Math.round(performance.now() - t0)}ms`);
-    return {
-      result: {
-        input,
-        output: {
-          size: input.size,
-          type: input.type,
-          width: dimension(width),
-          height: dimension(height),
+  // Only a result written over the original needs the lock. It is taken before the step
+  // below, which has no await in it: waiting for the lock is covered by the image's
+  // deadline, and an image abandoned or interrupted meanwhile never writes.
+  const release =
+    safeWrites && destination === "in-place" && !unchanged
+      ? await safeWrites.lock(realBefore)
+      : undefined;
+  try {
+    if (release && original) {
+      // Under the lock, the original must still be what was uploaded, where it was.
+      // One that is gone counts as changed.
+      const [now, nowReal] = await Promise.all([readFile(filePath), realPath(filePath)]).catch(
+        (err) => {
+          if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
+          throw err;
         },
-        path: filePath,
-        outputPath,
-        relativePath,
-        unchanged: true,
-      },
-    };
+      );
+      if (!now || nowReal !== realBefore || sha256(now) !== hash)
+        throw new ChangedWhileCompressingError();
+    }
+    // Once the write starts, nothing but the write is left, and an interrupted run waits
+    // for it: no image is left half-written. Before that, an interruption drops the result.
+    if (options.signal?.aborted) throw new InterruptedError();
+    if (job.abandoned) throw new InterruptedError();
+    job.writing = true;
+    if (unchanged) {
+      // Not smaller: the original stays. In place that means writing nothing; elsewhere
+      // the new file is a copy of the original.
+      original ??= await readFile(filePath);
+      await record?.add(hash ?? sha256(original), settings);
+      if (destination === "new") await writeNewFile(outputPath, original, inputMode);
+      ui.verbose(`Completed ${shown} in ${Math.round(performance.now() - t0)}ms`);
+      return {
+        result: {
+          input,
+          output: {
+            size: input.size,
+            type: input.type,
+            width: dimension(width),
+            height: dimension(height),
+          },
+          path: filePath,
+          outputPath,
+          relativePath,
+          unchanged: true,
+        },
+      };
+    }
+    await record?.add(sha256(data), settings);
+    if (destination === "in-place") await writeInPlace(outputPath, data);
+    else await writeNewFile(outputPath, data, inputMode);
+  } finally {
+    await release?.();
   }
-  await record?.add(sha256(data), settings);
-  if (destination === "in-place") await writeInPlace(outputPath, data);
-  else await writeNew(outputPath, data, inputMode);
 
   ui.verbose(`Completed ${shown} in ${Math.round(performance.now() - t0)}ms`);
 

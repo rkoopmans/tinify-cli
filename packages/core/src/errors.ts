@@ -116,3 +116,14 @@ export class ImageTimeoutError extends Error {
     this.name = "ImageTimeoutError";
   }
 }
+
+/**
+ * An original changed during its upload, so its result was dropped rather than written
+ * over the newer file. The upload used a credit. File-specific: the run carries on.
+ */
+export class ChangedWhileCompressingError extends Error {
+  constructor() {
+    super("changed while compressing, so it wasn't replaced; its result was dropped");
+    this.name = "ChangedWhileCompressingError";
+  }
+}
