@@ -410,8 +410,8 @@ the PR title.
 | `docs:`, `chore:`, `ci:`, `test:`, `refactor:`, `build:` | no release           |
 
 On every push to `main`, the Release workflow keeps a release PR open with the next version
-and its CHANGELOG entry. Merging it tags the release, attaches the binaries to the GitHub
-Release, and publishes `@tinify/cli` to npm.
+and its CHANGELOG entry. Merging it tags the release `cli-v<version>`, attaches the binaries
+to the GitHub Release, and publishes `@tinify/cli` to npm.
 
 Every push to `main` that doesn't cut a release replaces the
 [`unstable`](https://github.com/tinify/tinify-cli/releases/tag/unstable) pre-release with

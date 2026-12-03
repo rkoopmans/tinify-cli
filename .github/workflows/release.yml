@@ -10,14 +10,14 @@ name: Release
 #     the build runs on macOS; nothing is published unless that check passes.
 #   - Unless the push creates a release, that build replaces the unstable pre-release on
 #     GitHub. Unreleased builds never go to npm.
-# Merging the release PR tags the release and creates the GitHub Release; the binaries are
-# then attached to it and the npm package is published.
+# Merging the release PR tags the release cli-v<version> and creates the GitHub Release;
+# the binaries are then attached to it and the npm package is published.
 #
 # Run it by hand with a release's tag to build and publish that release again, for example
 # after a failed upload or publish. Pick that tag under "Use workflow from" too, so this
-# file matches the release's files: older releases, such as v1.0.0, have no packages/cli.
-# What is already published is kept: only missing binaries are uploaded, replacing what a
-# failed upload left behind, and SHA256SUMS is made from the binaries on the release.
+# file matches the release's files, which older releases lay out differently. What is
+# already published is kept: only missing binaries are uploaded, replacing what a failed
+# upload left behind, and SHA256SUMS is made from the binaries on the release.
 
 on:
   push:
@@ -25,7 +25,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Tag of an existing GitHub Release, e.g. v1.0.0. Pick it under "Use workflow from" too.
+        description: Tag of an existing GitHub Release, e.g. cli-v1.1.0. Pick it under "Use workflow from" too.
         required: true
         type: string
 
@@ -91,7 +91,7 @@ jobs:
         run: |
           version=$(bun -p 'require("./packages/cli/package.json").version')
           if [ "$RELEASE" = true ]; then
-            if [ "$TAG" != "v$version" ]; then
+            if [ "$TAG" != "cli-v$version" ]; then
               echo "::error::Tag $TAG doesn't match version $version in packages/cli/package.json"
               exit 1
             fi
