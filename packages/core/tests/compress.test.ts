@@ -1876,3 +1876,50 @@ describe("UI calls", () => {
     }
   });
 });
+
+describe("neverWriteInput", () => {
+  test("converting photo.webp to webp: skipped before the upload, the file untouched", async () => {
+    const photo = imageFile(dir, "photo.webp", 5000);
+    const summary = await compressFiles([photo], opts({ convert: "webp", neverWriteInput: true }));
+    expect(t.default.fromFile).not.toHaveBeenCalled();
+    expect(summary.skipped).toEqual([
+      { path: photo.filePath, outputPath: photo.filePath, reason: "would-replace-input" },
+    ]);
+    expect(readFileSync(photo.filePath)).toEqual(Buffer.alloc(5000));
+  });
+
+  test.skipIf(IS_WINDOWS)(
+    "photo.webp is a symlink to photo.png: converting photo.png to webp is skipped",
+    async () => {
+      const photo = imageFile(dir, "photo.png", 5000);
+      symlinkSync(photo.filePath, join(dir, "photo.webp"));
+      const summary = await compressFiles(
+        [photo],
+        opts({ convert: "webp", neverWriteInput: true }),
+      );
+      expect(t.default.fromFile).not.toHaveBeenCalled();
+      expect(summary.skipped).toEqual([
+        { path: photo.filePath, outputPath: photo.filePath, reason: "would-replace-input" },
+      ]);
+      expect(readFileSync(photo.filePath)).toEqual(Buffer.alloc(5000));
+    },
+  );
+
+  test("compressing without convert or output: every image skipped, nothing uploaded", async () => {
+    const a = imageFile(dir, "a.png", 5000);
+    const b = imageFile(dir, "b.jpg", 5000);
+    const summary = await compressFiles([a, b], opts({ neverWriteInput: true }));
+    expect(t.default.fromFile).not.toHaveBeenCalled();
+    expect(summary.skipped?.map((s) => s.reason)).toEqual([
+      "would-replace-input",
+      "would-replace-input",
+    ]);
+  });
+
+  test("off by default: the input is replaced", async () => {
+    const photo = imageFile(dir, "photo.png", 5000);
+    const summary = await compressFiles([photo], opts());
+    expect(summary.skipped).toEqual([]);
+    expect(t.default.fromFile).toHaveBeenCalled();
+  });
+});

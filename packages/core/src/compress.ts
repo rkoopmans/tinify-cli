@@ -39,6 +39,11 @@ export interface CompressOptions {
   convert?: ConvertFormat;
   resize?: ResizeOptions;
   dryRun?: boolean;
+  /**
+   * Skips, before the upload, an image whose result would be written over an input
+   * (the same format, or a link to it) instead of replacing it.
+   */
+  neverWriteInput?: boolean;
   ui: UI;
   /**
    * Interrupts the run: no new image is started, uploads in flight are dropped, and
@@ -105,7 +110,12 @@ export interface FileFailure {
 }
 
 /** Why an image was left as it is, without an upload. */
-export type SkipReason = "already-compressed" | "result-exists" | "result-of-input" | "ambiguous";
+export type SkipReason =
+  | "already-compressed"
+  | "result-exists"
+  | "result-of-input"
+  | "ambiguous"
+  | "would-replace-input";
 
 export interface SkippedFile {
   path: string;
@@ -371,6 +381,8 @@ function skipLine(skip: SkippedFile, dryRun: boolean): string | undefined {
       return `skipping ${shown}: its result ${displayPath(outputPath)} already exists`;
     case "result-of-input":
       return `skipping ${shown}: it's ${displayPath(of ?? "")}'s result`;
+    case "would-replace-input":
+      return `skipping ${shown}: its result would replace it`;
     case "ambiguous":
       return undefined;
   }
@@ -420,6 +432,8 @@ async function compressFile(
       claims.checkNotClaimed(checkPath, file);
       return { skip: { path: filePath, outputPath: checkPath, reason: "result-exists" } };
     }
+    if (found === "in-place" && options.neverWriteInput)
+      return { skip: { path: filePath, outputPath: filePath, reason: "would-replace-input" } };
     if (found === "in-place" && target.kind === "dir") throw new OutputIsItselfError();
     if (job.outputPath === null) {
       const earlier = await bestSameName(file, checkPath, inputs, claims, isBestResult);
