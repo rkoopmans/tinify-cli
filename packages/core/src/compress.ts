@@ -466,7 +466,7 @@ async function compressFile(
     if (job.outputPath !== null) destination = found;
   }
 
-  // An image still in these checks when the run is interrupted is never uploaded.
+  // An image still in these checks when the run is interrupted, or stopped gracefully, is never uploaded.
   if (options.signal?.aborted || options.gracefulStop?.aborted) throw new InterruptedError();
 
   if (alreadyCompressed) {
@@ -780,7 +780,8 @@ export async function compressFiles(
   }
 
   // Started but unsettled: interrupted, during its upload if that had begun (it may
-  // have used a credit). Never started: stopped before them.
+  // have used a credit); after a graceful stop, one still in its checks is "stopped".
+  // Never started: the run's reason.
   const settled = new Set([...done, ...failed, ...skipped].map(([index]) => index));
   const unsettled = jobs.slice(0, next).filter((job) => !settled.has(job.index));
   const notStarted = jobs.slice(next);

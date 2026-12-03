@@ -1557,7 +1557,8 @@ describe("graceful stop", () => {
   });
 
   test("images uploading finish, are written and recorded; the rest are not processed", async () => {
-    const [a, b, c] = ["a.png", "b.png", "c.png"].map((n) => imageFile(dir, n));
+    const [a, b, c] = ["a.png", "b.png", "c.png"].map((n) => imageFile(dir, n, 5000));
+    const inputs = [a!, b!, c!].map((f) => readFileSync(f.filePath));
     const releaseUploads = holdUploads("a.png", "b.png");
     const run = compressFiles(
       [a!, b!, c!],
@@ -1572,7 +1573,11 @@ describe("graceful stop", () => {
 
     expect(summary.results.map((r) => basename(r.path))).toEqual(["a.png", "b.png"]);
     expect(readFileSync(a!.filePath)).toEqual(Buffer.from(compressedBytes));
-    expect((await record()).has(sha256(compressedBytes), {})).toBe(true);
+    expect(readFileSync(b!.filePath)).toEqual(Buffer.from(compressedBytes));
+    expect(readFileSync(c!.filePath)).toEqual(inputs[2]!);
+    const recorded = await record();
+    expect(recorded.has(sha256(compressedBytes), {})).toBe(true);
+    for (const input of inputs) expect(sha256(input)).not.toEqual(sha256(compressedBytes));
     expect(summary.failures).toEqual([{ path: c!.filePath, message: "not processed: stopped" }]);
     expect(summary.stopped).toEqual({ reason: "stopped", notProcessed: 1 });
     expect(t.default.fromFile).toHaveBeenCalledTimes(2);
