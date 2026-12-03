@@ -50,6 +50,13 @@ export interface CompressOptions {
    * only the writes in progress are waited for. compressFiles never writes after it returns.
    */
   signal?: AbortSignal;
+  /**
+   * Stops gracefully: no new image is started, an image still in its checks doesn't
+   * start its upload, and uploads in flight finish, are written and recorded. What
+   * didn't start is "not processed: stopped". `signal` wins: aborting it as well drops
+   * the uploads in flight.
+   */
+  gracefulStop?: AbortSignal;
   /** Failures from finding the files (resolveFiles). Reported first, in argument order. */
   inputFailures?: FileFailure[];
   /**
@@ -460,7 +467,7 @@ async function compressFile(
   }
 
   // An image still in these checks when the run is interrupted is never uploaded.
-  if (options.signal?.aborted) throw new InterruptedError();
+  if (options.signal?.aborted || options.gracefulStop?.aborted) throw new InterruptedError();
 
   if (alreadyCompressed) {
     // Nothing is uploaded. The copy is the original, like an image Tinify can't shrink,
@@ -730,14 +737,16 @@ export async function compressFiles(
     new Promise<void>((settle) => {
       wake = settle;
     });
-  const { signal, concurrency = DEFAULT_CONCURRENCY } = options;
+  const { signal, gracefulStop, concurrency = DEFAULT_CONCURRENCY } = options;
   const onAbort = () => wake?.();
   signal?.addEventListener("abort", onAbort, { once: true });
+  gracefulStop?.addEventListener("abort", onAbort, { once: true });
   const running = new Map<Job, Promise<void>>();
   let next = 0;
   try {
     while (next < jobs.length) {
       if (signal?.aborted) stopReason ??= "interrupted";
+      if (gracefulStop?.aborted) stopReason ??= "stopped";
       if (stopReason !== undefined) break;
       if (running.size >= (probingS3 ? 1 : concurrency)) {
         await sleep();
@@ -759,10 +768,15 @@ export async function compressFiles(
       if (signal?.aborted) break;
       await sleep();
     }
-    if (signal?.aborted) stopReason ??= "interrupted";
+    if (gracefulStop?.aborted) stopReason ??= "stopped";
+    // `signal` wins over a graceful stop.
+    if (signal?.aborted && (stopReason === undefined || stopReason === "stopped")) {
+      stopReason = "interrupted";
+    }
     await Promise.all([...running].filter(([job]) => job.writing).map(([, task]) => task));
   } finally {
     signal?.removeEventListener("abort", onAbort);
+    gracefulStop?.removeEventListener("abort", onAbort);
   }
 
   // Started but unsettled: interrupted, during its upload if that had begun (it may
@@ -774,7 +788,9 @@ export async function compressFiles(
   const notProcessed = (job: Job, why: string) =>
     failed.push([job.index, { path: job.file.filePath, message: `not processed: ${why}` }]);
   for (const job of unsettled) {
-    notProcessed(job, job.uploading ? "interrupted during its upload" : "interrupted");
+    // Still in its checks after a graceful stop: it never started, so it is "stopped".
+    const before = reason === "stopped" ? "stopped" : "interrupted";
+    notProcessed(job, job.uploading ? "interrupted during its upload" : before);
   }
   for (const job of notStarted) notProcessed(job, reason);
 

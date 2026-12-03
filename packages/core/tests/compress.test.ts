@@ -1546,6 +1546,89 @@ describe("the record", () => {
   });
 });
 
+describe("graceful stop", () => {
+  const compressedBytes = new Uint8Array(1000);
+  let stop: AbortController;
+  let controller: AbortController;
+
+  beforeEach(() => {
+    stop = new AbortController();
+    controller = new AbortController();
+  });
+
+  test("images uploading finish, are written and recorded; the rest are not processed", async () => {
+    const [a, b, c] = ["a.png", "b.png", "c.png"].map((n) => imageFile(dir, n));
+    const releaseUploads = holdUploads("a.png", "b.png");
+    const run = compressFiles(
+      [a!, b!, c!],
+      opts({ gracefulStop: stop.signal, record: await record() }),
+    );
+    await uploadStarted("a.png");
+    await uploadStarted("b.png");
+    stop.abort();
+    await Bun.sleep(1);
+    await releaseUploads();
+    const summary = await run;
+
+    expect(summary.results.map((r) => basename(r.path))).toEqual(["a.png", "b.png"]);
+    expect(readFileSync(a!.filePath)).toEqual(Buffer.from(compressedBytes));
+    expect((await record()).has(sha256(compressedBytes), {})).toBe(true);
+    expect(summary.failures).toEqual([{ path: c!.filePath, message: "not processed: stopped" }]);
+    expect(summary.stopped).toEqual({ reason: "stopped", notProcessed: 1 });
+    expect(t.default.fromFile).toHaveBeenCalledTimes(2);
+  });
+
+  test("an abort of `signal` after a graceful stop drops uploads in flight, as before", async () => {
+    const files = ["a.png", "b.png", "c.png"].map((n) => imageFile(dir, n));
+    const releaseUploads = holdUploads("a.png", "b.png");
+    const run = compressFiles(
+      files,
+      opts({ gracefulStop: stop.signal, signal: controller.signal, record: await record() }),
+    );
+    await uploadStarted("a.png");
+    await uploadStarted("b.png");
+    stop.abort();
+    await Bun.sleep(1);
+    controller.abort();
+    const summary = await run;
+    await releaseUploads();
+
+    expect(summary.results).toEqual([]);
+    expect(summary.failures.map((f) => f.message)).toEqual([
+      "not processed: interrupted during its upload",
+      "not processed: interrupted during its upload",
+      "not processed: interrupted",
+    ]);
+    expect(summary.stopped).toEqual({ reason: "interrupted", notProcessed: 3 });
+  });
+
+  test("an image still in its checks when the stop comes doesn't start its upload: not processed: stopped", async () => {
+    const photo = imageFile(dir, "photo.png");
+    const checking = Promise.withResolvers<void>();
+    const checked = Promise.withResolvers<void>();
+    const realAccess = fsp.access;
+    const access = spyOn(fsp, "access").mockImplementation((path, mode) => {
+      if (path !== photo.filePath) return realAccess(path, mode);
+      checking.resolve();
+      return checked.promise;
+    });
+    try {
+      const run = compressFiles([photo], opts({ gracefulStop: stop.signal }));
+      await checking.promise;
+      stop.abort();
+      checked.resolve();
+      const summary = await run;
+      expect(t.default.fromFile).not.toHaveBeenCalled();
+      expect(summary.failures).toEqual([
+        { path: photo.filePath, message: "not processed: stopped" },
+      ]);
+      expect(summary.stopped).toEqual({ reason: "stopped", notProcessed: 1 });
+    } finally {
+      access.mockRestore();
+    }
+  });
+});
+
 describe("stopping", () => {
   const realOpen = fsp.open;
   let controller: AbortController;
