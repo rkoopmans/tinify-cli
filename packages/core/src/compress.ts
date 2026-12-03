@@ -59,6 +59,7 @@ export interface CompressOptions {
    */
   gracefulStop?: AbortSignal;
   /**
+   * Must be finite, above 0 and at most 2147483647, or compressFiles throws.
    * A deadline per image, in ms from its start. An image that hasn't settled by then,
    * and isn't being written, fails with ImageTimeoutError and the run moves on. Its
    * request can't be aborted: a late result is thrown away and nothing is written.
@@ -477,7 +478,8 @@ async function compressFile(
   }
 
   // An image still in these checks when the run is interrupted, or stopped gracefully, is never uploaded.
-  if (options.signal?.aborted || options.gracefulStop?.aborted) throw new InterruptedError();
+  if (options.signal?.aborted || options.gracefulStop?.aborted || job.abandoned)
+    throw new InterruptedError();
 
   if (alreadyCompressed) {
     // Nothing is uploaded. The copy is the original, like an image Tinify can't shrink,
@@ -649,6 +651,15 @@ export async function compressFiles(
 ): Promise<CompressSummary> {
   const { ui } = options;
   const target = options.output;
+  const timeout = options.imageTimeoutMs;
+  if (
+    timeout !== undefined &&
+    !(Number.isFinite(timeout) && timeout > 0 && timeout <= 2_147_483_647)
+  ) {
+    throw new Error(
+      `imageTimeoutMs must be a number above 0 and at most 2147483647, got ${timeout}`,
+    );
+  }
 
   // tinify.fromFile() uploads (and bills) immediately, so everything that can be
   // checked without spending a credit is checked here, before the first file.
