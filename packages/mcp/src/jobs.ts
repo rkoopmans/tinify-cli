@@ -1,0 +1,371 @@
+import { randomBytes } from "node:crypto";
+
+import type { CompressResult, FileFailure, SkippedFile, SkipReason } from "@tinify/core/compress";
+
+import { ToolError } from "./errors";
+import type { ToolErrorCode } from "./errors";
+
+export type JobStatus = "queued" | "running" | "done" | "stopped" | "failed";
+/** Core's skips, plus a walked symlink left out because it points outside the named paths. */
+export type JobSkip = Omit<SkippedFile, "reason"> & { reason: SkipReason | "outside-named-paths" };
+export type NewEntry =
+  | { kind: "result"; result: CompressResult }
+  | { kind: "skipped"; skipped: JobSkip }
+  | { kind: "failure"; failure: FileFailure };
+
+export interface Totals {
+  images: number;
+  compressed: number;
+  unchanged: number;
+  skipped: number;
+  failed: number;
+  bytes_before: number;
+  bytes_after: number;
+  bytes_saved: number;
+  estimated_compressions: number;
+  compressions_this_month: number | null;
+}
+
+export interface JobReport {
+  job_id: string;
+  status: JobStatus;
+  dryRun?: true;
+  results: Array<CompressResult & { n: number }>;
+  skipped: Array<JobSkip & { n: number }>;
+  failures: Array<FileFailure & { n: number }>;
+  stopped?: { reason: string; notProcessed: number };
+  warnings: string[];
+  totals: Totals;
+  /** Pass as `after` to tinify_status for what comes next. */
+  next_after: number;
+  /** Entries after the given `after` that this report leaves out (the cap). */
+  omitted: number;
+  error?: { code: ToolErrorCode; message: string };
+}
+
+export interface JobLimits {
+  maxJobs: number;
+  maxQueued: number;
+  keepFinishedMs: number;
+  reportCap: number;
+}
+export const DEFAULT_LIMITS: JobLimits = {
+  maxJobs: 20,
+  maxQueued: 10,
+  keepFinishedMs: 3_600_000,
+  reportCap: 100,
+};
+
+type Entry = NewEntry & { n: number };
+
+export class Job {
+  readonly id = randomBytes(4).toString("hex");
+  readonly stopSignal: AbortSignal;
+  readonly shutdownSignal: AbortSignal;
+  /** Compressions one returned image is estimated to cost: 1, +1 resize, +1 convert. */
+  costPerImage = 1;
+  compressionsThisMonth: number | null = null;
+
+  /** @internal Read by Jobs for reports. */
+  readonly entries: Entry[] = [];
+  /** @internal */
+  readonly warnings: string[] = [];
+  /** @internal */
+  stopped?: { reason: string; notProcessed: number };
+  /** @internal */
+  error?: ToolError;
+  /** @internal When the job ended, by Jobs' clock. */
+  endedAt = 0;
+  /** @internal */
+  readonly stopController = new AbortController();
+  /** @internal */
+  readonly shutdownController = new AbortController();
+
+  private state: JobStatus = "queued";
+  private images = 0;
+  private counts = { compressed: 0, unchanged: 0, skipped: 0, failed: 0 };
+  private bytes = { before: 0, after: 0, estimated: 0 };
+  private readonly listeners = new Set<() => void>();
+
+  constructor(
+    readonly dryRun: boolean,
+    private readonly now: () => number,
+  ) {
+    this.stopSignal = this.stopController.signal;
+    this.shutdownSignal = this.shutdownController.signal;
+  }
+
+  get status(): JobStatus {
+    return this.state;
+  }
+
+  /** How many entries have been added so far. */
+  get entryCount(): number {
+    return this.entries.length;
+  }
+
+  /** How many images the runner said the job has (0 until it says). */
+  get imageCount(): number {
+    return this.images;
+  }
+
+  setImageCount(images: number): void {
+    this.images = images;
+  }
+
+  add(entry: NewEntry): void {
+    this.entries.push({ ...entry, n: this.entries.length + 1 });
+    if (entry.kind === "result") {
+      const { input, output, unchanged } = entry.result;
+      if (unchanged) this.counts.unchanged++;
+      else this.counts.compressed++;
+      if (output.size !== null) {
+        this.bytes.before += input.size;
+        this.bytes.after += unchanged ? input.size : output.size;
+      }
+      this.bytes.estimated += this.costPerImage;
+    } else if (entry.kind === "skipped") {
+      this.counts.skipped++;
+    } else {
+      this.counts.failed++;
+    }
+    this.notify();
+  }
+
+  warn(message: string): void {
+    this.warnings.push(message);
+    this.notify();
+  }
+
+  setStopped(stopped: { reason: string; notProcessed: number }): void {
+    this.stopped = stopped;
+    this.notify();
+  }
+
+  fail(error: ToolError): void {
+    if (this.ended()) return;
+    this.error = error;
+    this.end("failed");
+  }
+
+  ended(): boolean {
+    return this.state === "done" || this.state === "stopped" || this.state === "failed";
+  }
+
+  onChange(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  totals(): Totals {
+    return {
+      images: this.images,
+      ...this.counts,
+      bytes_before: this.bytes.before,
+      bytes_after: this.bytes.after,
+      bytes_saved: this.bytes.before - this.bytes.after,
+      estimated_compressions: this.bytes.estimated,
+      compressions_this_month: this.compressionsThisMonth,
+    };
+  }
+
+  /** @internal */
+  begin(): void {
+    this.state = "running";
+    this.notify();
+  }
+
+  /** @internal Moves to a final status once; later calls change nothing. */
+  end(status: "done" | "stopped" | "failed"): void {
+    if (this.ended()) return;
+    this.state = status;
+    this.endedAt = this.now();
+    this.notify();
+  }
+
+  private notify(): void {
+    for (const listener of this.listeners) {
+      try {
+        listener();
+      } catch {
+        // A listener's failure must not break the job.
+      }
+    }
+  }
+}
+
+export type JobRunner<P> = (job: Job, params: P) => Promise<void>;
+
+export class Jobs<P> {
+  private jobs: Job[] = [];
+  private readonly params = new Map<Job, P>();
+  private current?: { job: Job; promise: Promise<void> };
+  private closing = false;
+
+  constructor(
+    private readonly run: JobRunner<P>,
+    private readonly limits: JobLimits = DEFAULT_LIMITS,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  submit(params: P, dryRun: boolean): Job {
+    if (this.closing) throw new ToolError("internal", "the server is shutting down");
+    this.prune();
+    const waiting = this.jobs.filter((j) => j.status === "queued").length;
+    if (waiting >= this.limits.maxQueued) {
+      throw new ToolError(
+        "queue-full",
+        `${waiting} jobs are already waiting to run. Wait for them with tinify_status, or stop one with tinify_stop.`,
+      );
+    }
+    const job = new Job(dryRun, this.now);
+    this.jobs.push(job);
+    this.params.set(job, params);
+    this.pump();
+    return job;
+  }
+
+  get(id?: string): Job {
+    this.prune();
+    const job = id === undefined ? this.jobs.at(-1) : this.jobs.find((j) => j.id === id);
+    if (!job) {
+      throw new ToolError(
+        "unknown-job",
+        "that job is unknown or has expired, perhaps because the server restarted. Run the same call with dry_run: true to see what's left, rather than repeating it.",
+      );
+    }
+    return job;
+  }
+
+  stop(id: string): Job {
+    const job = this.get(id);
+    if (job.status === "queued") {
+      job.stopController.abort();
+      job.stopped = { reason: "stopped", notProcessed: 0 };
+      job.end("stopped");
+    } else if (job.status === "running") {
+      job.stopController.abort();
+    }
+    return job;
+  }
+
+  wait(
+    job: Job,
+    deadline: number,
+    signal?: AbortSignal,
+    onProgress?: (done: number, total: number) => void,
+  ): Promise<void> {
+    if (job.ended() || signal?.aborted || this.now() >= deadline) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      let seen = job.entryCount;
+      const finish = () => {
+        clearTimeout(timer);
+        off();
+        signal?.removeEventListener("abort", finish);
+        resolve();
+      };
+      const off = job.onChange(() => {
+        if (job.ended()) return finish();
+        if (job.entryCount !== seen) {
+          seen = job.entryCount;
+          onProgress?.(seen, job.imageCount);
+        }
+      });
+      const timer = setTimeout(finish, Math.max(0, deadline - this.now()));
+      signal?.addEventListener("abort", finish, { once: true });
+    });
+  }
+
+  report(job: Job, after: number): JobReport {
+    const fresh = job.entries.filter((e) => e.n > after);
+    const ordered = [
+      ...fresh.filter((e) => e.kind === "failure"),
+      ...fresh.filter((e) => e.kind !== "failure"),
+    ];
+    const kept = ordered.slice(0, this.limits.reportCap);
+    const report: JobReport = {
+      job_id: job.id,
+      status: job.status,
+      results: [],
+      skipped: [],
+      failures: [],
+      warnings: [...job.warnings],
+      totals: job.totals(),
+      next_after: job.entryCount,
+      omitted: ordered.length - kept.length,
+    };
+    if (job.dryRun) report.dryRun = true;
+    for (const e of kept.toSorted((a, b) => a.n - b.n)) {
+      if (e.kind === "result") report.results.push({ ...e.result, n: e.n });
+      else if (e.kind === "skipped") report.skipped.push({ ...e.skipped, n: e.n });
+      else report.failures.push({ ...e.failure, n: e.n });
+    }
+    if (job.stopped) report.stopped = { ...job.stopped };
+    if (job.error) report.error = { code: job.error.code, message: job.error.message };
+    return report;
+  }
+
+  async shutdown(graceMs = 1500): Promise<void> {
+    this.closing = true;
+    for (const job of this.jobs) {
+      if (job.status !== "queued") continue;
+      job.stopped = { reason: "shutdown", notProcessed: 0 };
+      job.stopController.abort();
+      job.end("stopped");
+    }
+    const current = this.current;
+    if (!current) return;
+    current.job.shutdownController.abort();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      current.promise,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, graceMs);
+      }),
+    ]);
+    clearTimeout(timer);
+  }
+
+  private pump(): void {
+    if (this.current || this.closing) return;
+    const job = this.jobs.find((j) => j.status === "queued");
+    if (!job) return;
+    const params = this.params.get(job) as P;
+    this.params.delete(job);
+    job.begin();
+    const promise = (async () => {
+      try {
+        await this.run(job, params);
+      } catch (err) {
+        job.fail(
+          err instanceof ToolError
+            ? err
+            : new ToolError("internal", err instanceof Error ? err.message : String(err)),
+        );
+      }
+      const stopped =
+        job.stopSignal.aborted || job.shutdownSignal.aborted || job.stopped !== undefined;
+      job.end(stopped ? "stopped" : "done");
+      this.current = undefined;
+      this.pump();
+    })();
+    this.current = { job, promise };
+  }
+
+  private prune(): void {
+    const cutoff = this.now() - this.limits.keepFinishedMs;
+    this.jobs = this.jobs.filter((j) => !j.ended() || j.endedAt >= cutoff);
+    const excess = this.jobs.length - this.limits.maxJobs;
+    if (excess > 0) {
+      const drop = new Set(
+        this.jobs
+          .filter((j) => j.ended())
+          .toSorted((a, b) => a.endedAt - b.endedAt)
+          .slice(0, excess),
+      );
+      this.jobs = this.jobs.filter((j) => !drop.has(j));
+    }
+  }
+}
