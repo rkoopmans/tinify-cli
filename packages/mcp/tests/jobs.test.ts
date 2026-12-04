@@ -241,7 +241,9 @@ test("within a burst, the latest count goes out when the interval has passed", a
   expect(progress).toEqual([1]);
   await Bun.sleep(100);
   expect(progress).toEqual([1, 3]);
-  // Quiet for longer than the interval: the next goes out at once.
+  // Sending 3 started another interval. Quiet for well past it (Windows runs timers
+  // late), the next count goes out at once.
+  await Bun.sleep(200);
   job.add(result());
   expect(progress).toEqual([1, 3, 4]);
   nth(started, 0).done.resolve();
