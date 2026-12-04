@@ -14,14 +14,15 @@ export MSYS2_ARG_CONV_EXCL := *
 # tarball. The dependencies in package.json stay external: npm installs them. Not
 # --packages=external, which would leave @tinify/core out too, and it isn't on npm.
 # The banner is the shebang that lets npm run it as the `tinify-mcp` command.
-# npm packs the README and LICENSE only from this folder, so they're copied from the repo's.
+# npm packs the LICENSE only from this folder, so it's copied from the repo's. The README is
+# committed here.
 DEPENDENCIES = $(shell bun -p 'Object.keys(require("./package.json").dependencies).join(" ")')
 
 npm:
 	bun build --target=node $(addprefix --external=,$(DEPENDENCIES)) --banner="#!/usr/bin/env node" $(SRC) --outfile $(DIST)/$(NAME).mjs
-	cp ../../README.md ../../LICENSE .
+	cp ../../LICENSE .
 	mkdir -p $(DIST)/npm
 	npm pack --pack-destination $(DIST)/npm
 
 clean:
-	rm -rf $(DIST) README.md LICENSE
+	rm -rf $(DIST) LICENSE

@@ -1,13 +1,12 @@
-// stdout is the MCP protocol stream: anything that logs there would corrupt it.
-// Send console output to stderr before anything else can log.
-for (const method of ["log", "info", "debug"] as const) {
-  console[method] = console.error;
-}
-
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 
 import pkg from "../package.json";
+import { useStderrConsole } from "./stderr-console";
+
+// Imported modules are evaluated first (imports are hoisted); everything after this
+// line that uses `console` goes to stderr, because stdout is the protocol stream.
+useStderrConsole();
 
 if (process.argv.includes("--version")) {
   process.stdout.write(`${pkg.version}\n`);

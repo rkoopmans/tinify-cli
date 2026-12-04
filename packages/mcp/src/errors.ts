@@ -30,6 +30,8 @@ export class ToolError extends Error {
 export function fromCoreError(err: unknown): ToolError | undefined {
   if (!(err instanceof CliError)) return undefined;
   switch (err.code) {
+    case undefined:
+      return undefined;
     case "path-not-found":
       return new ToolError(
         "path-not-found",
@@ -58,19 +60,17 @@ export function fromCoreError(err: unknown): ToolError | undefined {
         "no API key found. Get a key at https://tinypng.com/developers, then set TINIFY_API_KEY in the app's server config, or run `tinify config --key=<key>`.",
       );
     case "key-unreadable":
-      return new ToolError("key-unreadable", plain(err.message));
+      return new ToolError("key-unreadable", err.message);
     case "key-rejected":
-      return new ToolError("key-rejected", plain(err.message));
+      return new ToolError("key-rejected", err.message);
     case "key-check-failed":
-      return new ToolError("key-check-failed", plain(err.message));
-    default:
-      return undefined;
+      return new ToolError("key-check-failed", err.message);
+    default: {
+      // A new core ErrorCode fails the typecheck here until it is mapped.
+      const unmapped: never = err.code;
+      return unmapped;
+    }
   }
-}
-
-/** Core's messages for the key errors don't name flags; this keeps it that way. */
-function plain(message: string): string {
-  return message.replace(/--(\w[\w-]*)/g, "$1");
 }
 
 /** The wording of a per-image failure in tool terms. */
@@ -79,11 +79,7 @@ export function failureMessage(err: Error): string {
     return "output_dir leads back to the image itself; use tinify_compress_in_place to replace it";
   }
   if (err instanceof OutputCollisionError) {
-    // The error doesn't keep the result's path apart from its message, which starts with it.
-    const result = /^output collision: (.*) is also the output of /s.exec(err.message)?.[1];
-    return result
-      ? `output collision: ${result} is also the result of ${err.owner}; refusing to overwrite it`
-      : `output collision: another image, ${err.owner}, has the same result; refusing to overwrite it`;
+    return `output collision: ${err.output} is also the result of ${err.owner}; refusing to overwrite it`;
   }
   return err.message;
 }

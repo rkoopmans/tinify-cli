@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { resolve } from "node:path";
+import { resolve, sep } from "node:path";
 
 import { ToolError } from "../src/errors";
 import { fullPath } from "../src/paths";
@@ -12,7 +12,8 @@ test("~ and ~/photos expand under home", () => {
 });
 
 test("an absolute path is returned resolved", () => {
-  expect(fullPath(resolve("/a/b/../c"), "paths")).toBe(resolve("/a/c"));
+  const unnormalized = `${resolve("/a")}${sep}b${sep}..${sep}c`;
+  expect(fullPath(unnormalized, "paths")).toBe(resolve("/a/c"));
 });
 
 test("a relative path is refused, naming the parameter", () => {
@@ -32,9 +33,27 @@ test("~user and a lone dot are not full paths", () => {
   expect(() => fullPath(".", "paths", "/home/u")).toThrow("must be a full path");
 });
 
-test.skipIf(!IS_WINDOWS)("Windows: C:\\, ~\\ and UNC paths are full; photos\\a.png is not", () => {
+const w = (value: string, home = "C:\\Users\\u") => fullPath(value, "paths", home, "win32");
+
+test("Windows rules, on any platform: a drive letter or UNC root is full", () => {
+  expect(w("C:\\photos\\..\\a")).toBe("C:\\a");
+  expect(w("c:/photos")).toBe("c:\\photos");
+  expect(w("~")).toBe("C:\\Users\\u");
+  expect(w("~\\x")).toBe("C:\\Users\\u\\x");
+  expect(w("~/x")).toBe("C:\\Users\\u\\x");
+  expect(w("\\\\server\\share\\a.png")).toBe("\\\\server\\share\\a.png");
+});
+
+test.each(["photos\\a.png", "\\photos", "/photos", "/c/Users/u", "C:photos", "\\\\server"])(
+  "Windows rules: %p is not a full path",
+  (value) => {
+    expect(() => fullPath(value, "paths", "C:\\Users\\u", "win32")).toThrow(
+      `paths must be a full path, got: ${value}`,
+    );
+  },
+);
+
+test.skipIf(!IS_WINDOWS)("Windows: real platform accepts C:\\ and refuses photos\\a.png", () => {
   expect(fullPath("C:\\photos", "paths")).toBe(resolve("C:\\photos"));
-  expect(fullPath("~\\x", "paths", "C:\\Users\\u")).toBe(resolve("C:\\Users\\u\\x"));
-  expect(fullPath("\\\\server\\share\\a.png", "paths")).toBe(resolve("\\\\server\\share\\a.png"));
   expect(() => fullPath("photos\\a.png", "paths")).toThrow("must be a full path");
 });

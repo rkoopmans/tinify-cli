@@ -24,20 +24,20 @@ test("values come from the environment, in seconds", () => {
   expect(warnings).toEqual([]);
 });
 
-test.each(["0", "-3", "abc", "", "Infinity", "NaN", "9999999999", "2147484"])(
+test.each(["0", "-3", "abc", "Infinity", "NaN", "9999999999", "2147484"])(
   "nonsense %p falls back to the default with one warning",
   (value) => {
-    const out = settings({ TINIFY_MCP_WAIT_SECONDS: value });
-    expect(out.waitMs).toBe(40_000);
-    if (value === "") {
-      expect(warnings).toEqual([]);
-    } else {
-      expect(warnings).toHaveLength(1);
-      expect(warnings[0]).toContain("TINIFY_MCP_WAIT_SECONDS");
-      expect(warnings[0]).toContain(value);
-    }
+    expect(settings({ TINIFY_MCP_WAIT_SECONDS: value }).waitMs).toBe(40_000);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("TINIFY_MCP_WAIT_SECONDS");
+    expect(warnings[0]).toContain(value);
   },
 );
+
+test("an empty value counts as unset: the default, no warning", () => {
+  expect(settings({ TINIFY_MCP_WAIT_SECONDS: "" }).waitMs).toBe(40_000);
+  expect(warnings).toEqual([]);
+});
 
 test("the upper bound is the largest setTimeout delay: 2147483 s is accepted, 2147484 is not", () => {
   expect(settings({ TINIFY_MCP_IMAGE_TIMEOUT_SECONDS: "2147483" }).imageTimeoutMs).toBe(

@@ -46,12 +46,33 @@ test("errors without a code, and other errors, are not mapped", () => {
   expect(fromCoreError("nope")).toBeUndefined();
 });
 
+// Core's real messages for each code (config.ts, key.ts, files.ts, compress.ts).
+const REAL_MESSAGES: Record<ErrorCode, string> = {
+  "path-not-found": "a path you named doesn't exist; nothing was compressed",
+  "no-images": "no valid image files found",
+  "output-is-file": "--output=/x is a file, not a folder",
+  "output-not-creatable": "--output=/x can't be created",
+  "output-not-writable": "--output=/x is not writable",
+  "no-key":
+    "no API key found. Set one of:\n  export TINIFY_API_KEY=<key>\n  tinify config --key=<key>",
+  "key-unreadable":
+    "can't read the API key from /home/a/.config/tinify/config.json: it isn't valid JSON",
+  "key-rejected": "API key rejected by Tinify: Credentials are invalid",
+  "key-check-failed": "could not validate the API key: connect ECONNREFUSED",
+};
+
 test("no message mentions a CLI flag", () => {
   for (const code of ALL_CODES) {
-    const msg = fromCoreError(new CliError("raw --output=/x message", 1, code))?.message ?? "";
+    const msg = fromCoreError(new CliError(REAL_MESSAGES[code], 1, code))?.message ?? "";
     // The one command named is the separate `tinify config` command, which the brief words as is.
     expect(msg.replace("`tinify config --key=<key>`", "")).not.toMatch(/--\w/);
   }
+});
+
+test("key messages pass through unchanged, even with -- in a path", () => {
+  const raw =
+    "can't read the API key from /home/a--b/.config/tinify/config.json: it isn't valid JSON";
+  expect(fromCoreError(new CliError(raw, 1, "key-unreadable"))?.message).toBe(raw);
 });
 
 test("output_dir problems are worded with the parameter", () => {
