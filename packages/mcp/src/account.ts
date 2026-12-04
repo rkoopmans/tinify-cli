@@ -51,7 +51,7 @@ export async function payingState(
       { headers: { "user-agent": deps.userAgent }, signal: deadline.signal },
     );
     const state = response.ok ? response.headers.get("paying-state") : null;
-    // The answer is in the headers; the body is empty.
+    // The answer is in the headers; the body isn't needed.
     response.body?.cancel().catch(() => {});
     return state === "free" || state === "paying" ? state : undefined;
   } catch {
@@ -135,6 +135,8 @@ export async function checkAccount(deps: AccountDeps): Promise<CallToolResult> {
     clearTimeout(timer);
   }
 
+  // The status and headers are the answer; the body isn't needed.
+  response.body?.cancel().catch(() => {});
   const header = response.headers.get("compression-count");
   const parsed = header === null || header.trim() === "" ? Number.NaN : Number(header);
   const compressions = Number.isFinite(parsed) ? parsed : null;
