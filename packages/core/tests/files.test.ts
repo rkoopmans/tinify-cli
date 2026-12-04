@@ -4,7 +4,7 @@ import * as fsp from "node:fs/promises";
 import { basename, dirname, join, sep } from "node:path";
 
 import { CliError } from "../src/errors";
-import { displayPath, realPath, resolveFiles } from "../src/files";
+import { displayPath, realPath, resolveFiles, showFullPaths } from "../src/files";
 import { cleanDir, IS_ROOT, IS_WINDOWS, tempDir, touchFile } from "./helpers";
 
 /**
@@ -23,6 +23,18 @@ async function inFolder<T>(folder: string, fn: (cwd: string) => Promise<T>): Pro
 }
 
 describe("displayPath", () => {
+  test("showFullPaths: a path below the current folder stays in full, until restored", () => {
+    const path = join(process.cwd(), "site1", "a.png");
+    showFullPaths();
+    try {
+      expect(displayPath(path)).toBe(path);
+      expect(displayPath(process.cwd())).toBe(process.cwd());
+    } finally {
+      showFullPaths(false);
+    }
+    expect(displayPath(path)).toBe(join("site1", "a.png"));
+  });
+
   test("below the current folder → from it", () => {
     expect(displayPath(join(process.cwd(), "site1", "a.png"))).toBe(join("site1", "a.png"));
   });

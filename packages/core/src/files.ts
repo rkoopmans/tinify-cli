@@ -19,11 +19,22 @@ export async function realPath(path: string): Promise<string> {
   }
 }
 
+let fullPaths = false;
+
+/**
+ * Makes `displayPath` always give full paths, for the rest of the process (a server
+ * whose working folder means nothing to its reader). `showFullPaths(false)` restores the default.
+ */
+export function showFullPaths(on = true): void {
+  fullPaths = on;
+}
+
 /**
  * A path as the terminal shows it: from the current folder, or in full when getting
  * there would climb out of it (`../..`) or change drives.
  */
 export function displayPath(path: string): string {
+  if (fullPaths) return resolve(path);
   if (!isWithin(process.cwd(), path)) return resolve(path);
   return relative(process.cwd(), path) || ".";
 }
