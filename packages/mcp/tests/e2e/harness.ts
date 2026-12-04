@@ -13,7 +13,7 @@ import {
 } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/sdk/types.js";
 
-import { endsWithin, until } from "../../../cli/tests/e2e/harness";
+import { endsWithin, exec, until } from "../../../cli/tests/e2e/harness";
 import { IS_WINDOWS } from "../../../cli/tests/helpers";
 import pkg from "../../package.json";
 
@@ -25,38 +25,6 @@ const INSTALL_DIR = join(ROOT, "dist", "e2e npm");
  * (bunfig.toml's minimumReleaseAge): the server's dependencies come from the registry.
  */
 const MINIMUM_RELEASE_AGE_MS = 14 * 24 * 60 * 60 * 1000;
-
-interface CommandLine {
-  cmd: string[];
-  windowsVerbatimArguments?: boolean;
-}
-
-const quoteForCmd = (part: string) => `"${part.replace(/(\\+)$/, "$1$1")}"`;
-
-/** How to start `command`: a Windows .cmd (npm) through cmd.exe, as the CLI's harness does. */
-function commandLine(command: string, args: readonly string[]): CommandLine {
-  if (IS_WINDOWS && /\.cmd$/i.test(command)) {
-    const line = [command, ...args].map(quoteForCmd).join(" ");
-    return { cmd: ["cmd.exe", "/d", "/s", "/c", `"${line}"`], windowsVerbatimArguments: true };
-  }
-  return { cmd: [command, ...args] };
-}
-
-function exec(command: string, args: string[], cwd: string): void {
-  const { cmd, windowsVerbatimArguments } = commandLine(command, args);
-  const result = Bun.spawnSync(cmd, {
-    cwd,
-    stdout: "pipe",
-    stderr: "pipe",
-    windowsVerbatimArguments,
-  });
-  if (result.exitCode !== 0) {
-    throw new Error(
-      `${[command, ...args].join(" ")} failed (${result.exitCode}):\n` +
-        `${result.stdout.toString()}\n${result.stderr.toString()}`,
-    );
-  }
-}
 
 let built: string | Error | undefined;
 
@@ -201,7 +169,23 @@ export interface RawServer {
   stderr(): string;
 }
 
-/** Starts `node <entry>` with its stdin, stdout and stderr piped to this process. */
+/** Servers from startServer that haven't ended yet. */
+const running = new Set<Bun.Subprocess>();
+
+/**
+ * Kills every server startServer started that is still running, and waits for them to
+ * end. For afterEach: a test that failed or timed out leaves none behind.
+ */
+export async function stopServers(): Promise<void> {
+  const procs = [...running];
+  for (const proc of procs) proc.kill("SIGKILL");
+  await Promise.all(procs.map((proc) => proc.exited));
+}
+
+/**
+ * Starts `node <entry>` with its stdin, stdout and stderr piped to this process. Call
+ * stopServers in afterEach.
+ */
 export function startServer(entry: string, { cwd, home, env = {} }: ServerOptions): RawServer {
   const proc = Bun.spawn([node(), entry], {
     cwd,
@@ -210,6 +194,8 @@ export function startServer(entry: string, { cwd, home, env = {} }: ServerOption
     stdout: "pipe",
     stderr: "pipe",
   });
+  running.add(proc);
+  void proc.exited.then(() => running.delete(proc));
   const lines: string[] = [];
   const responses = new Map<number | string, Message>();
   let errText = "";

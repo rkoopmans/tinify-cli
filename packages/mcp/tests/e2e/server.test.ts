@@ -24,7 +24,7 @@ import {
   REJECTED_KEY,
   startFakeApi,
 } from "../../../cli/tests/e2e/fake-api";
-import { builtCli, endsWithin, runCli } from "../../../cli/tests/e2e/harness";
+import { builtCli, endsWithin, runCli, until } from "../../../cli/tests/e2e/harness";
 import { readMarker, writeImage } from "../../../cli/tests/e2e/images";
 import { buildTree, image, snapshot, type Tree } from "../../../cli/tests/e2e/trees";
 import { cleanDir, IS_ROOT, IS_WINDOWS, tempDir } from "../../../cli/tests/helpers";
@@ -39,6 +39,7 @@ import {
   rawStdout,
   type ServerOptions,
   startServer,
+  stopServers,
 } from "./harness";
 
 const TOOLS = [
@@ -71,8 +72,10 @@ beforeAll(async () => {
   ready = { entry, cli, api: await startFakeApi() };
 }, 300_000);
 beforeEach(() => ready?.api.reset());
+// A test that failed or timed out leaves no server behind.
 afterEach(async () => {
   for (const { client } of connected.splice(0)) await client.close();
+  await stopServers();
 });
 // If the setup failed there is little to clean up, and its error is the one to see.
 afterAll(async () => {
@@ -86,7 +89,11 @@ function e2e(): E2E {
 }
 
 interface Sandbox {
-  /** A new temp folder; its name contains a space. */
+  /**
+   * A new temp folder; its name contains a space. On macOS it is under a symlink (/var is
+   * /private/var), and so it stays: the server reports paths as it was given them, never
+   * their real paths, which the tests compare with.
+   */
   work: string;
   /** `<work>/home`: the server's HOME and USERPROFILE. */
   home: string;
@@ -355,7 +362,8 @@ test("an upload never answered fails at its deadline and the queue moves on", as
 
 /**
  * Starts an in-place job of a.png and b.png with both uploads held by the fake, and
- * returns once both have arrived.
+ * returns once both have arrived. The server is stopped after the test, whatever happens;
+ * the fake lets go of the uploads at the next test.
  */
 async function heldInPlace() {
   const { api, entry } = e2e();
@@ -364,6 +372,8 @@ async function heldInPlace() {
   buildTree(photos, { "a.png": image(), "b.png": image() });
   const before = snapshot(s.work);
   const holds = [api.hold("a.png"), api.hold("b.png")];
+  let arrived = 0;
+  for (const h of holds) void h.arrived.then(() => arrived++);
   const server = startServer(entry, s.options());
   for (const message of INITIALIZE) await server.request(message);
   // Not awaited: the call waits for its job, which waits for the fake.
@@ -373,7 +383,7 @@ async function heldInPlace() {
     method: "tools/call",
     params: { name: "tinify_compress_in_place", arguments: { paths: [photos] } },
   });
-  await Promise.all(holds.map((h) => h.arrived));
+  await until(() => arrived === holds.length, 10_000, "both uploads at the fake");
   const release = () => {
     for (const h of holds) h.release();
   };
@@ -382,19 +392,14 @@ async function heldInPlace() {
 
 test("closing the server's input with an upload held: it exits within 4 s, the original intact, no stray files", async () => {
   const { s, before, release, server, proc } = await heldInPlace();
-  try {
-    proc.stdin.end();
-    expect(await endsWithin(proc, 4000)).toBe(true);
-    expect(proc.exitCode).toBe(0);
-    // Answering now writes nothing: the server is gone.
-    release();
-    expect(snapshot(s.work)).toEqual(before);
-    await server.closed;
-    expect(server.stderr()).toBe("");
-  } finally {
-    release();
-    if (proc.exitCode === null && proc.signalCode === null) proc.kill("SIGKILL");
-  }
+  proc.stdin.end();
+  expect(await endsWithin(proc, 4000)).toBe(true);
+  expect(proc.exitCode).toBe(0);
+  // Answering now writes nothing: the server is gone.
+  release();
+  expect(snapshot(s.work)).toEqual(before);
+  await server.closed;
+  expect(server.stderr()).toBe("");
 }, 30_000);
 
 // Windows has no signals to send another process.
@@ -402,17 +407,12 @@ test.skipIf(IS_WINDOWS)(
   "SIGTERM with an upload held: it exits within 4 s, the original intact, no stray files",
   async () => {
     const { s, before, release, proc } = await heldInPlace();
-    try {
-      proc.kill("SIGTERM");
-      expect(await endsWithin(proc, 4000)).toBe(true);
-      // It ended itself, rather than being killed by the signal.
-      expect(proc.exitCode).toBe(0);
-      release();
-      expect(snapshot(s.work)).toEqual(before);
-    } finally {
-      release();
-      if (proc.exitCode === null && proc.signalCode === null) proc.kill("SIGKILL");
-    }
+    proc.kill("SIGTERM");
+    expect(await endsWithin(proc, 4000)).toBe(true);
+    // It ended itself, rather than being killed by the signal.
+    expect(proc.exitCode).toBe(0);
+    release();
+    expect(snapshot(s.work)).toEqual(before);
   },
   30_000,
 );
