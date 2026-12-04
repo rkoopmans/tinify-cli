@@ -32,7 +32,7 @@ import {
 const tinifyMock = makeTinifyMock();
 mock.module("tinify", () => tinifyMock);
 
-import { type CompressOptions, compressFiles } from "../src/compress";
+import { type CompressOptions, compressFiles, type UI } from "../src/compress";
 import { CliError } from "../src/errors";
 import { resolveFiles } from "../src/files";
 import { lockFiles } from "../src/lock";
@@ -2240,7 +2240,22 @@ function duringRead(path: string, during: () => void | Promise<void>) {
   }) as typeof realReadFile);
 }
 
+/** The error each failed image's onFileError had, by file name. */
+const errors = () =>
+  Object.fromEntries(
+    (ui.onFileError as Mock<UI["onFileError"]>).mock.calls.map(([path, err]) => [
+      basename(path),
+      err as Error & { afterUpload?: unknown },
+    ]),
+  );
+
 const failingRelease = async () => () => Promise.reject(new Error("EBUSY"));
+const lockGivenUp = () => Promise.reject(new Error("gave up waiting for the lock"));
+/** A lock taken after 300 ms. */
+const slowLock = async () => {
+  await Bun.sleep(300);
+  return async () => {};
+};
 
 describe("safeWrites", () => {
   const CHANGED = "changed while compressing, so it wasn't replaced; its result was dropped";
@@ -2580,6 +2595,47 @@ describe("safeWrites", () => {
     });
     const again = await compressFiles([photo], opts({ safeWrites: { lock: failingRelease } }));
     expect(again.failures).toEqual([{ path: photo.filePath, message: CHANGED }]);
+  });
+
+  describe("a failure once the compressed result had arrived", () => {
+    test("is marked afterUpload on its error, never in the failure record", async () => {
+      const photo = image("photo.png");
+      t.result.toBuffer.mockImplementation(async () => {
+        writeFileSync(photo.filePath, Buffer.alloc(3000, 5));
+        return compressedBytes;
+      });
+      const summary = await compressFiles([photo], safeOpts());
+      expect(errors()["photo.png"]?.afterUpload).toBe(true);
+      expect(summary.failures).toEqual([{ path: photo.filePath, message: CHANGED }]);
+      expect(JSON.stringify(summary)).not.toContain("afterUpload");
+    });
+
+    test("a new result's file there by then, or a lock that can't be taken: marked", async () => {
+      const [a, b] = [image("a.png"), image("b.png")];
+      mkdirSync(join(dir, "out"));
+      t.result.toBuffer.mockImplementation(async () => {
+        writeFileSync(join(dir, "out", "a.png"), "theirs");
+        return compressedBytes;
+      });
+      await compressFiles([a], safeOpts({ output: join(dir, "out") }));
+      await compressFiles([b], opts({ safeWrites: { lock: lockGivenUp } }));
+      expect(errors()["a.png"]?.afterUpload).toBe(true);
+      expect(errors()["b.png"]?.afterUpload).toBe(true);
+    });
+
+    test("a failed upload isn't marked, nor a deadline passing after the result", async () => {
+      const [a, b] = [image("a.png"), image("b.png")];
+      t.result.toBuffer.mockImplementation(() => Promise.reject(new ClientError("bad", 400)));
+      await compressFiles([a], safeOpts());
+      t.result.toBuffer.mockImplementation(async () => compressedBytes);
+      // The result has arrived; waiting for the lock outlasts the image's deadline.
+      await compressFiles([b], opts({ safeWrites: { lock: slowLock }, imageTimeoutMs: 100 }));
+      expect(errors()["a.png"]?.message).toBe("bad");
+      expect(errors()["a.png"]?.afterUpload).toBeUndefined();
+      expect(errors()["b.png"]?.message).toBe("timed out; it may have used a credit");
+      expect(errors()["b.png"]?.afterUpload).toBeUndefined();
+      await Bun.sleep(300);
+    });
   });
 
   test("a new result's file that exists by then is refused, not overwritten", async () => {

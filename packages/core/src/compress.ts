@@ -199,6 +199,24 @@ interface Job {
   writing: boolean;
   /** Set when the image's deadline passed: its late result must not be written. */
   abandoned?: boolean;
+  /** Set once its compressed result has arrived: it used credits, whatever happens next. */
+  arrived?: boolean;
+}
+
+/**
+ * An image's error, when the image failed after its compressed result had arrived (it
+ * changed meanwhile, its lock or its write failed): its upload used credits all the
+ * same. Set on the error passed to `UI.onFileError` only, not enumerable, so it is never
+ * in a failure record. An image past its deadline isn't marked: its message already says
+ * it may have used a credit.
+ */
+export interface AfterUploadError extends Error {
+  afterUpload?: true;
+}
+
+/** Whether `err` is an image's failure after its compressed result had arrived. */
+export function failedAfterUpload(err: Error): boolean {
+  return (err as AfterUploadError).afterUpload === true;
 }
 
 /** The run was interrupted before this image's upload or write: it is not processed. */
@@ -423,6 +441,13 @@ function toError(err: unknown): Error {
   return err instanceof Error ? err : new Error(String(err));
 }
 
+/** See AfterUploadError. An error that can't take the mark (frozen, say) goes without it. */
+function markAfterUpload(err: Error): void {
+  try {
+    Object.defineProperty(err, "afterUpload", { value: true, configurable: true });
+  } catch {}
+}
+
 /** The --verbose line for a skip. An ambiguous one gets a warning instead. */
 function skipLine(skip: SkippedFile, dryRun: boolean): string | undefined {
   const { path, outputPath, reason, of } = skip;
@@ -611,6 +636,7 @@ async function compressFile(
     // --convert=best: the path is only known once the API has picked the format,
     // so these checks can't happen before the upload like the others.
     const mediaType = await result.mediaType();
+    job.arrived = true;
     const ext = mediaType ? extensionFor(filePath, mediaType) : undefined;
     if (!ext) throw new Error("Tinify did not report the converted format");
     outputPath = resolveOutputPath(file, target, ext);
@@ -629,6 +655,7 @@ async function compressFile(
   }
 
   const data = await result.toBuffer();
+  job.arrived = true;
   const size = data.length;
   const [type, width, height] = await Promise.all([
     result.mediaType(),
@@ -862,6 +889,7 @@ export async function compressFiles(
       // An interrupted job records nothing: it is reported as not processed.
       if (finished || e instanceof InterruptedError) return;
       const err = toError(e);
+      if (job.arrived && !(err instanceof ImageTimeoutError)) markAfterUpload(err);
       fail(job.index, job.file, err);
       stopReason ??= abortReason(err, probingS3);
     } finally {
