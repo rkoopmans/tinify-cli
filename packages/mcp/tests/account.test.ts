@@ -45,6 +45,39 @@ test("a config key names the config file as its source", async () => {
   });
 });
 
+test.each([
+  [200, "works"],
+  [401, "rejected"],
+  [429, "at the limit"],
+  [503, "couldn't check"],
+])("the text says where the key came from, never the key itself (%p, %s)", async (status) => {
+  const env = await checkAccount(deps(() => reply(status, "1")));
+  const fromEnv = (env.structuredContent as { message: string }).message;
+  expect(fromEnv).toContain("The key comes from the TINIFY_API_KEY environment variable.");
+  const config = await checkAccount(
+    deps(() => reply(status, "1"), {
+      findKey: async () => ({ key: KEY, source: "config" }),
+      configFile: "/home/u/.config/tinify/config.json",
+    }),
+  );
+  const fromConfig = (config.structuredContent as { message: string }).message;
+  expect(fromConfig).toContain(
+    "The key comes from /home/u/.config/tinify/config.json, where the Tinify CLI saves it.",
+  );
+  for (const result of [env, config]) expect(JSON.stringify(result)).not.toContain(KEY);
+});
+
+test("a network error's text says where the key came from too", async () => {
+  const result = await checkAccount(
+    deps(() => {
+      throw new Error("getaddrinfo ENOTFOUND");
+    }),
+  );
+  expect((result.structuredContent as { message: string }).message).toContain(
+    "The key comes from the TINIFY_API_KEY environment variable.",
+  );
+});
+
 test("the content text is the message", async () => {
   const result = await checkAccount(deps(() => reply(400, "3")));
   const report = result.structuredContent as { message: string };

@@ -1,5 +1,5 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import type { KeySource } from "@tinify/core/config";
+import { configFile, type KeySource } from "@tinify/core/config";
 
 import { fromCoreError } from "./errors";
 import { errorResult } from "./results";
@@ -22,6 +22,8 @@ export interface AccountDeps {
   findKey: () => Promise<{ key: string; source: KeySource }>;
   /** Deadline for the request; default 30 seconds. */
   timeoutMs?: number;
+  /** The config file `findKey` reads, named in full in the text. Default: core's. */
+  configFile?: string;
 }
 
 const KEY_SOURCES: Record<KeySource, AccountReport["key_source"]> = {
@@ -50,7 +52,18 @@ export async function checkAccount(deps: AccountDeps): Promise<CallToolResult> {
     return errorResult(toolError ?? err);
   }
   const { key, source } = found;
-  const base = { key_source: KEY_SOURCES[source] };
+  // The text says where the key came from too, never the key: some apps pass the model
+  // only the text.
+  const where =
+    source === "env"
+      ? "the TINIFY_API_KEY environment variable"
+      : `${deps.configFile ?? configFile()}, where the Tinify CLI saves it`;
+  const answer = (r: Omit<AccountReport, "key_source">) =>
+    report({
+      key_source: KEY_SOURCES[source],
+      ...r,
+      message: `${r.message} The key comes from ${where}.`,
+    });
 
   let response: Response;
   try {
@@ -64,8 +77,7 @@ export async function checkAccount(deps: AccountDeps): Promise<CallToolResult> {
     });
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
-    return report({
-      ...base,
+    return answer({
       key_works: null,
       compressions_this_month: null,
       monthly_limit_reached: false,
@@ -80,8 +92,7 @@ export async function checkAccount(deps: AccountDeps): Promise<CallToolResult> {
   const status = response.status;
 
   if (status === 401) {
-    return report({
-      ...base,
+    return answer({
       key_works: false,
       compressions_this_month: compressions,
       monthly_limit_reached: false,
@@ -90,8 +101,7 @@ export async function checkAccount(deps: AccountDeps): Promise<CallToolResult> {
     });
   }
   if (status === 429) {
-    return report({
-      ...base,
+    return answer({
       key_works: true,
       compressions_this_month: compressions,
       monthly_limit_reached: true,
@@ -99,16 +109,14 @@ export async function checkAccount(deps: AccountDeps): Promise<CallToolResult> {
     });
   }
   if (status === 400 || (status >= 200 && status < 300)) {
-    return report({
-      ...base,
+    return answer({
       key_works: true,
       compressions_this_month: compressions,
       monthly_limit_reached: false,
       message: `The key works.${used}`,
     });
   }
-  return report({
-    ...base,
+  return answer({
     key_works: null,
     compressions_this_month: compressions,
     monthly_limit_reached: false,
