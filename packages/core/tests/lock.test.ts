@@ -19,6 +19,9 @@ import { cleanDir, IS_WINDOWS, tempDir } from "./helpers";
 const lockPath = (dir: string, key: string) =>
   join(dir, `${createHash("sha256").update(key).digest("hex")}.lock`);
 
+/** What one of this process's acquisitions writes: its pid, then a random part. */
+const TOKEN = new RegExp(`^${process.pid} [0-9a-f]{16}$`);
+
 describe("lockFiles", () => {
   let root: string;
   let dir: string;
@@ -53,10 +56,10 @@ describe("lockFiles", () => {
     await release2();
   });
 
-  test("creates the folder, holds the pid in a 0600 file, and release deletes it", async () => {
+  test("creates the folder, holds the pid and a random part in a 0600 file, and release deletes it", async () => {
     const release = await lockFiles(dir)("/a.png");
     const path = lockPath(dir, "/a.png");
-    expect(readFileSync(path, "utf-8")).toBe(String(process.pid));
+    expect(readFileSync(path, "utf-8")).toMatch(TOKEN);
     if (!IS_WINDOWS) {
       expect(statSync(path).mode & 0o777).toBe(0o600);
       expect(statSync(dir).mode & 0o777).toBe(0o700);
@@ -74,8 +77,82 @@ describe("lockFiles", () => {
     )(); // creates the folder
     writeFileSync(lockPath(dir, "/a.png"), "2147483646");
     const release = await lock("/a.png");
-    expect(readFileSync(lockPath(dir, "/a.png"), "utf-8")).toBe(String(process.pid));
+    expect(readFileSync(lockPath(dir, "/a.png"), "utf-8")).toMatch(TOKEN);
     await release();
+  });
+
+  test("two contenders taking over one stale lock never both hold it", async () => {
+    const lock = lockFiles(dir, { retryMs: 5, giveUpMs: 5000 });
+    mkdirSync(dir);
+    const path = lockPath(dir, "/a.png");
+    writeFileSync(path, "2147483646"); // a process that is gone
+    // The first contender to delete the stale lock pauses just before it does, until the
+    // second holds the lock or 300 ms have passed.
+    const realRm = fsp.rm;
+    const firstAtRm = Promise.withResolvers<void>();
+    const secondHolds = Promise.withResolvers<void>();
+    let rmCalls = 0;
+    const rm = spyOn(fsp, "rm").mockImplementation((async (...args: Parameters<typeof realRm>) => {
+      if (String(args[0]) === path && ++rmCalls === 1) {
+        firstAtRm.resolve();
+        await Promise.race([secondHolds.promise, Bun.sleep(300)]);
+      }
+      return realRm(...args);
+    }) as typeof realRm);
+    let holding = 0;
+    let most = 0;
+    const take = async (then?: () => void) => {
+      const release = await lock("/a.png");
+      most = Math.max(most, ++holding);
+      then?.();
+      await Bun.sleep(50);
+      holding--;
+      await release();
+    };
+    try {
+      const first = take();
+      await firstAtRm.promise;
+      const second = take(() => secondHolds.resolve());
+      await Promise.all([first, second]);
+    } finally {
+      rm.mockRestore();
+    }
+    expect(most).toBe(1);
+    expect(existsSync(path)).toBe(false);
+  });
+
+  test("a release never deletes a lock another contender holds by then", async () => {
+    const lock = lockFiles(dir, { retryMs: 5, giveUpMs: 100 });
+    const releaseFirst = await lock("/a.png");
+    const path = lockPath(dir, "/a.png");
+    // Held so long that it counts as stale: the second takes it over.
+    const old = new Date(Date.now() - 11 * 60 * 1000);
+    utimesSync(path, old, old);
+    const releaseSecond = await lock("/a.png");
+    const held = readFileSync(path, "utf-8");
+    // The first holder's late release leaves the second's lock alone.
+    await releaseFirst();
+    expect(readFileSync(path, "utf-8")).toBe(held);
+    await expect(lock("/a.png")).rejects.toThrow("couldn't lock /a.png");
+    await releaseSecond();
+    expect(existsSync(path)).toBe(false);
+  });
+
+  test("a takeover waits for another's .break, and deletes one left over 10 s ago", async () => {
+    const lock = lockFiles(dir, { retryMs: 5, giveUpMs: 100 });
+    mkdirSync(dir);
+    const path = lockPath(dir, "/a.png");
+    writeFileSync(path, "2147483646"); // a process that is gone
+    writeFileSync(`${path}.break`, "2147483646 00");
+    await expect(lock("/a.png")).rejects.toThrow("couldn't lock /a.png");
+    expect(readFileSync(path, "utf-8")).toBe("2147483646");
+    // Its holder died while taking the lock over.
+    const old = new Date(Date.now() - 11_000);
+    utimesSync(`${path}.break`, old, old);
+    const release = await lock("/a.png");
+    expect(readFileSync(path, "utf-8")).toMatch(TOKEN);
+    await release();
+    expect(readdirSync(dir)).toEqual([]);
   });
 
   test("a lock held by a live process is held until the give-up, which names the lock file", async () => {
@@ -143,7 +220,7 @@ describe("lockFiles", () => {
     const old = new Date(Date.now() - 11 * 60 * 1000);
     utimesSync(path, old, old);
     const release = await lock("/a.png");
-    expect(readFileSync(path, "utf-8")).toBe(String(process.pid));
+    expect(readFileSync(path, "utf-8")).toMatch(TOKEN);
     await release();
   });
 
@@ -160,7 +237,7 @@ describe("lockFiles", () => {
     utimesSync(path, old, old);
     const release = await lock("/a.png");
     expect(existsSync(path)).toBe(true);
-    expect(readFileSync(path, "utf-8")).toBe(String(process.pid));
+    expect(readFileSync(path, "utf-8")).toMatch(TOKEN);
     await release();
   });
 
