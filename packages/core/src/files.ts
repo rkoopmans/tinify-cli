@@ -62,12 +62,6 @@ function sharedFolder(folders: Iterable<string>): string | undefined {
 export interface ResolvedFile {
   filePath: string;
   relativePath: string;
-  /**
-   * Where the file really was when it was found. Set only with `confineSymlinks`, whose
-   * check it carries to the upload: with `safeWrites`, a file whose path leads elsewhere
-   * by then isn't uploaded.
-   */
-  realPath?: string;
 }
 
 export interface FoundFiles {
@@ -382,10 +376,9 @@ export async function resolveFiles(
   // Paths below the folder the named paths share keep their folders: one/logo.png and
   // two/logo.png stay apart under --output.
   const shared = sharedFolder(bases);
-  const files = [...found].map(([real, { filePath, relativePath }]) => ({
+  const files = [...found].map(([, { filePath, relativePath }]) => ({
     filePath,
     relativePath: shared === undefined ? relativePath : relative(shared, filePath),
-    ...(options.confineSymlinks ? { realPath: real } : {}),
   }));
   return { files, failures, outside };
 }

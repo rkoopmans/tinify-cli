@@ -1,27 +1,15 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { constants, writeSync } from "node:fs";
-import {
-  access,
-  chmod,
-  link,
-  lstat,
-  mkdir,
-  open,
-  realpath,
-  rename,
-  rm,
-  stat,
-} from "node:fs/promises";
+import { access, chmod, mkdir, open, realpath, rename, rm, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { FolderNotWritableError, OutputExistsError, PartialWriteError } from "./errors";
 
 /*
- * Images are written in place (writeInPlace, or through openInPlace's file) or created
- * new (writeNew, or whole through a temp file with writeNewWhole), and every write is
- * fsynced. No existing file is replaced by a rename: only the config file is, through
- * writeFileAtomic.
+ * Images are written in place (writeInPlace) or created new (writeNew), never
+ * replaced, and every write is fsynced. Only the config file goes through
+ * writeFileAtomic's temp file and rename.
  */
 
 /**
@@ -45,53 +33,6 @@ export async function writeInPlace(path: string, data: Uint8Array): Promise<void
   await handle.close();
 }
 
-/** An existing file opened once by openInPlace, to be checked and then replaced. */
-export interface InPlaceFile {
-  /** The whole file, read from its start. */
-  read(): Promise<Buffer>;
-  /**
-   * Like writeInPlace, through this open file: whatever its path leads to by now, the
-   * file read is the file written. Any error is a PartialWriteError.
-   */
-  replace(data: Uint8Array): Promise<void>;
-  close(): Promise<void>;
-}
-
-/**
- * Opens the existing file `path` for reading and then replacing, so that what is checked
- * is what is written, with nothing resolving the path in between. A symlink as `path`'s
- * last part is refused (ELOOP; EMLINK on some BSDs) where the platform allows it
- * (O_NOFOLLOW, which Windows lacks). Like writeInPlace, the file keeps its inode,
- * permissions, owner and hard links. An error from opening propagates unchanged.
- */
-export async function openInPlace(path: string): Promise<InPlaceFile> {
-  const handle = await open(path, constants.O_RDWR | (constants.O_NOFOLLOW ?? 0));
-  return {
-    // Opened just now, and nothing read or written yet: readFile starts at offset 0.
-    read: () => handle.readFile(),
-    async replace(data) {
-      try {
-        // At explicit offsets: after the read, the file position is at its end.
-        let written = 0;
-        while (written < data.length) {
-          const { bytesWritten } = await handle.write(
-            data,
-            written,
-            data.length - written,
-            written,
-          );
-          written += bytesWritten;
-        }
-        await handle.truncate(data.length);
-        await handle.sync();
-      } catch (err) {
-        throw new PartialWriteError(err as Error);
-      }
-    },
-    close: () => handle.close(),
-  };
-}
-
 /**
  * Creates `path` with `data`, failing with OutputExistsError if it exists. If the
  * write fails, the partial file is removed. `mode` is the new file's permission bits
@@ -113,78 +54,6 @@ export async function writeNew(path: string, data: Uint8Array, mode?: number): P
     await handle.close().catch(() => {});
     await rm(path, { force: true }).catch(() => {});
     throw err;
-  }
-}
-
-/**
- * Like writeNew, but the file appears whole or not at all: a process killed mid-write
- * leaves at most a hidden temp file, never a broken `path`. Writes and fsyncs a temp
- * file in the same folder, then hard-links it to `path` (which fails if `path` exists:
- * OutputExistsError) and deletes the temp file. The temp file is removed on every
- * failure.
- *
- * If `link` fails for any other reason, the file system may not have hard links (FAT
- * and exFAT give EPERM, ENOTSUP, EOPNOTSUPP or EISDIR; some FUSE file systems ENOSYS).
- * Then the temp file is renamed to `path` instead, still whole. A rename replaces what
- * is there, so it happens only once `path` is found missing (lstat), else
- * OutputExistsError. Another writer creating `path` between that check and the rename
- * would have its file replaced: that window, two system calls wide, is accepted. Only a
- * rename that fails too falls back to writeNew, which reproduces genuine errors (EACCES,
- * ENOSPC) by itself.
- *
- * The temp file's name doesn't contain `path`'s: a name near the 255 bytes most file
- * systems allow would be too long with more added to it.
- */
-export async function writeNewWhole(path: string, data: Uint8Array, mode?: number): Promise<void> {
-  const tmp = join(dirname(path), `.tinify-${randomBytes(8).toString("hex")}.tmp`);
-  try {
-    const handle = await open(tmp, "wx", mode);
-    try {
-      await handle.writeFile(data);
-      await handle.sync();
-    } catch (err) {
-      await handle.close().catch(() => {});
-      throw err;
-    }
-    await handle.close();
-  } catch (err) {
-    await rm(tmp, { force: true }).catch(() => {});
-    throw err;
-  }
-  try {
-    await link(tmp, path);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== "EEXIST") return renameNew(tmp, path, data, mode);
-    await rm(tmp, { force: true }).catch(() => {});
-    throw new OutputExistsError(path);
-  }
-  // The file is whole under its final name; a temp file that can't be deleted (antivirus
-  // holding it, say) must not fail the call.
-  await rm(tmp, { force: true }).catch(() => {});
-}
-
-/** writeNewWhole without hard links: renames the whole temp file `tmp` to a missing `path`. */
-async function renameNew(
-  tmp: string,
-  path: string,
-  data: Uint8Array,
-  mode: number | undefined,
-): Promise<void> {
-  try {
-    const existing = await lstat(path).catch((err: NodeJS.ErrnoException) => {
-      if (err.code === "ENOENT") return undefined;
-      throw err;
-    });
-    if (existing) throw new OutputExistsError(path);
-  } catch (err) {
-    await rm(tmp, { force: true }).catch(() => {});
-    throw err;
-  }
-  try {
-    await rename(tmp, path);
-  } catch {
-    await rm(tmp, { force: true }).catch(() => {});
-    return writeNew(path, data, mode);
   }
 }
 

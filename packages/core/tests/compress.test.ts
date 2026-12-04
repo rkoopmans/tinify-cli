@@ -7,7 +7,6 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
-  renameSync,
   rmSync as fsRm,
   statSync,
   symlinkSync,
@@ -34,7 +33,6 @@ mock.module("tinify", () => tinifyMock);
 import { type CompressOptions, compressFiles, type UI } from "../src/compress";
 import { CliError } from "../src/errors";
 import { realPath, resolveFiles } from "../src/files";
-import { lockFiles } from "../src/lock";
 import { parseOutputTarget } from "../src/output";
 import { loadRecord, sha256 } from "../src/record";
 
@@ -2214,20 +2212,7 @@ function image(name: string, fill = 7) {
   writeFileSync(file.filePath, Buffer.alloc(5000, fill));
   return file;
 }
-/** The paths opened for writing: a whole write opens a hidden temp file, never the final name. */
-function spyOpens() {
-  const realOpen = fsp.open;
-  const opened: string[] = [];
-  const open = spyOn(fsp, "open").mockImplementation((async (
-    ...args: Parameters<typeof realOpen>
-  ) => {
-    opened.push(String(args[0]));
-    return realOpen(...args);
-  }) as typeof realOpen);
-  return { opened, restore: () => open.mockRestore() };
-}
-
-/** Runs `during` when the file at `path` is read, by its real path, then reads it. */
+/** Runs `during` when the file at `path` is read, by that path or its real path, then reads it. */
 async function duringRead(path: string, during: () => void | Promise<void>) {
   const realReadFile = fsp.readFile;
   // Found as core finds it: on Windows that also expands a short name (RUNNER~1).
@@ -2235,7 +2220,7 @@ async function duringRead(path: string, during: () => void | Promise<void>) {
   return spyOn(fsp, "readFile").mockImplementation((async (
     ...args: Parameters<typeof realReadFile>
   ) => {
-    if (String(args[0]) === real) await during();
+    if (String(args[0]) === real || String(args[0]) === path) await during();
     return realReadFile(...args);
   }) as typeof realReadFile);
 }
@@ -2249,28 +2234,16 @@ const errors = () =>
     ]),
   );
 
-const failingRelease = async () => () => Promise.reject(new Error("EBUSY"));
-const lockGivenUp = () => Promise.reject(new Error("gave up waiting for the lock"));
-/** A lock taken after 300 ms. */
-const slowLock = async () => {
-  await Bun.sleep(300);
-  return async () => {};
-};
+const safeOpts = (overrides: Parameters<typeof opts>[0] = {}) =>
+  opts({ ...overrides, checkUnchanged: true });
 
-describe("safeWrites", () => {
+describe("checkUnchanged", () => {
   const CHANGED = "changed while compressing, so it wasn't replaced; its result was dropped";
-  const CHANGED_SINCE_FOUND =
-    "changed since it was found: it now leads to another file, so it wasn't uploaded";
   const compressedBytes = new Uint8Array(1000).fill(9);
-  let locks: string;
 
   beforeEach(() => {
-    locks = join(dir, "locks");
     t.result.toBuffer.mockImplementation(() => Promise.resolve(compressedBytes));
   });
-
-  const safeOpts = (overrides: Parameters<typeof opts>[0] = {}) =>
-    opts({ ...overrides, safeWrites: { lock: lockFiles(locks) } });
 
   test("uploads the bytes it read, not a second read of the path", async () => {
     const photo = image("photo.png");
@@ -2310,84 +2283,13 @@ describe("safeWrites", () => {
     expect(existsSync(photo.filePath)).toBe(false);
   });
 
-  test.skipIf(IS_WINDOWS)(
-    "a walked symlink retargeted during the upload is not written through",
-    async () => {
-      const first = image("first.png");
-      const second = image("second.png"); // the same bytes: only the real path differs
-      const link = join(dir, "link.png");
-      symlinkSync(first.filePath, link);
-      t.result.toBuffer.mockImplementation(async () => {
-        fsRm(link);
-        symlinkSync(second.filePath, link);
-        return compressedBytes;
-      });
-      const summary = await compressFiles(
-        [{ filePath: link, relativePath: "link.png" }],
-        safeOpts(),
-      );
-      expect(summary.failures).toEqual([{ path: link, message: CHANGED }]);
-      expect(readFileSync(first.filePath)).toEqual(Buffer.alloc(5000, 7));
-      expect(readFileSync(second.filePath)).toEqual(Buffer.alloc(5000, 7));
-    },
-  );
-
-  describe.skipIf(IS_WINDOWS)(
-    "swapped for a symlink after the check, while the record is written",
-    () => {
-      test.each(["the original", "its folder"])(
-        "%s: the write goes to the original checked, never to the symlink's target",
-        async (what) => {
-          const photo = image("in/photo.png");
-          // The same name, so that a swapped folder leads to it.
-          const outside = image("outside/photo.png", 8);
-          const moved = what === "the original" ? `${photo.filePath}.moved` : join(dir, "in.moved");
-          const rec = await record();
-          const add = rec.add.bind(rec);
-          spyOn(rec, "add").mockImplementation(async (...args) => {
-            if (what === "the original") {
-              renameSync(photo.filePath, moved);
-              symlinkSync(outside.filePath, photo.filePath);
-            } else {
-              renameSync(join(dir, "in"), moved);
-              symlinkSync(join(dir, "outside"), join(dir, "in"));
-            }
-            return add(...args);
-          });
-          const summary = await compressFiles([photo], safeOpts({ record: rec }));
-          expect(readFileSync(outside.filePath)).toEqual(Buffer.alloc(5000, 8));
-          // The file checked is the one written: it was moved, and has the result.
-          const original = what === "the original" ? moved : join(moved, "photo.png");
-          expect(readFileSync(original)).toEqual(Buffer.from(compressedBytes));
-          expect(summary.failures).toEqual([]);
-          expect(summary.results).toHaveLength(1);
-        },
-      );
-    },
-  );
-
-  test.skipIf(IS_WINDOWS)(
-    "a walked symlink retargeted between the walk and the upload is refused, with no upload",
-    async () => {
-      const folder = join(dir, "in");
-      // Hidden, so the walk finds the image only through the link.
-      const target = image("in/.a.png");
-      const outside = image("outside/b.png", 8);
-      const link = join(folder, "link.png");
-      symlinkSync(target.filePath, link);
-      const found = await resolveFiles([folder], () => {}, { confineSymlinks: true });
-      expect(found.files.map((f) => f.filePath)).toEqual([link]);
-      // Retargeted while the job waits in the queue, or while earlier images upload.
-      fsRm(link);
-      symlinkSync(outside.filePath, link);
-      const summary = await compressFiles(found.files, safeOpts());
-      expect(summary.failures).toEqual([{ path: link, message: CHANGED_SINCE_FOUND }]);
-      expect(t.default.fromBuffer).not.toHaveBeenCalled();
-      expect(t.default.fromFile).not.toHaveBeenCalled();
-      expect(readFileSync(outside.filePath)).toEqual(Buffer.alloc(5000, 8));
-      expect(readFileSync(target.filePath)).toEqual(Buffer.alloc(5000, 7));
-    },
-  );
+  test("a result that isn't smaller leaves the original as it is", async () => {
+    const photo = image("photo.png");
+    t.result.toBuffer.mockImplementation(async () => new Uint8Array(6000).fill(9));
+    const { results } = await compressFiles([photo], safeOpts());
+    expect(results[0]!.unchanged).toBe(true);
+    expect(readFileSync(photo.filePath)).toEqual(Buffer.alloc(5000, 7));
+  });
 
   test.each([
     ["a graceful stop", "gracefulStop", "not processed: stopped"],
@@ -2438,165 +2340,6 @@ describe("safeWrites", () => {
     expect(readFileSync(b.filePath)).toEqual(Buffer.from(compressedBytes));
   });
 
-  test("two runs replacing the same original at once: one writes, the other finds it changed", async () => {
-    const photo = image("photo.png");
-    // Both upload before either writes.
-    const bothUploaded = Promise.withResolvers<void>();
-    let uploads = 0;
-    t.result.toBuffer.mockImplementation(async () => {
-      if (++uploads === 2) bothUploaded.resolve();
-      await bothUploaded.promise;
-      return compressedBytes;
-    });
-    const run = () => compressFiles([photo], safeOpts());
-    const [one, two] = await Promise.all([run(), run()]);
-    expect(one.results.length + two.results.length).toBe(1);
-    expect([...one.failures, ...two.failures].map((f) => f.message)).toEqual([CHANGED]);
-    expect(readFileSync(photo.filePath)).toEqual(Buffer.from(compressedBytes));
-  });
-
-  test("the lock is released after a write, and after a changed original", async () => {
-    const photo = image("photo.png");
-    const release = mock(() => Promise.resolve());
-    const lock = mock((_key: string) => Promise.resolve(release));
-    await compressFiles([photo], opts({ safeWrites: { lock } }));
-    expect(lock).toHaveBeenCalledWith(await realPath(photo.filePath));
-    expect(release).toHaveBeenCalledTimes(1);
-    writeFileSync(photo.filePath, Buffer.alloc(5000, 7)); // big again, so it is replaced
-    t.result.toBuffer.mockImplementation(async () => {
-      writeFileSync(photo.filePath, Buffer.alloc(3000, 5));
-      return compressedBytes;
-    });
-    await compressFiles([photo], opts({ safeWrites: { lock } }));
-    expect(release).toHaveBeenCalledTimes(2);
-  });
-
-  test("a result that isn't smaller writes nothing in place, and takes no lock", async () => {
-    const photo = image("photo.png");
-    t.result.toBuffer.mockImplementation(async () => new Uint8Array(6000).fill(9));
-    const lock = mock((_key: string) => Promise.resolve(async () => {}));
-    const { results } = await compressFiles([photo], opts({ safeWrites: { lock } }));
-    expect(results[0]!.unchanged).toBe(true);
-    expect(lock).not.toHaveBeenCalled();
-    expect(readFileSync(photo.filePath)).toEqual(Buffer.alloc(5000, 7));
-  });
-
-  test("an image abandoned while waiting for the lock is not written, and its lock is released", async () => {
-    const photo = image("photo.png");
-    const held = Promise.withResolvers<void>();
-    const released = Promise.withResolvers<void>();
-    const release = mock(async () => released.resolve());
-    const lock = mock(async (_key: string) => {
-      await held.promise;
-      return release;
-    });
-    const summary = await compressFiles(
-      [photo],
-      opts({ safeWrites: { lock }, imageTimeoutMs: 100 }),
-    );
-    expect(summary.failures.map((f) => f.message)).toEqual([
-      "timed out; it may have used a credit",
-    ]);
-    held.resolve();
-    await released.promise;
-    expect(release).toHaveBeenCalledTimes(1);
-    expect(readFileSync(photo.filePath)).toEqual(Buffer.alloc(5000, 7));
-  });
-
-  test("a lock that can't be taken fails that image only", async () => {
-    const [a, b] = [image("a.png"), image("b.png")];
-    const lock = mock(async (key: string) => {
-      if (key.endsWith("a.png")) throw new Error("gave up waiting for the lock");
-      return async () => {};
-    });
-    const summary = await compressFiles([a, b], opts({ safeWrites: { lock }, concurrency: 1 }));
-    expect(summary.failures).toEqual([
-      { path: a.filePath, message: "gave up waiting for the lock" },
-    ]);
-    expect(summary.results.map((r) => basename(r.path))).toEqual(["b.png"]);
-    expect(summary.stopped).toBeUndefined();
-  });
-
-  test("new results are written whole: a failed write leaves no file", async () => {
-    const photo = image("photo.png");
-    const final = join(dir, "out", "photo.png");
-    const realOpen = fsp.open;
-    let existedMidWrite: boolean | undefined;
-    const open = spyOn(fsp, "open").mockImplementation((async (
-      ...args: Parameters<typeof realOpen>
-    ) => {
-      const handle = await realOpen(...args);
-      handle.writeFile = async () => {
-        // writeNew would have opened the final name by now; a whole write has not.
-        existedMidWrite = existsSync(final);
-        await handle.write(new Uint8Array(10));
-        throw Object.assign(new Error("disk is flaky"), { code: "EIO" });
-      };
-      return handle;
-    }) as typeof realOpen);
-    try {
-      const summary = await compressFiles([photo], safeOpts({ output: join(dir, "out") }));
-      expect(summary.failures).toHaveLength(1);
-      expect(existedMidWrite).toBe(false);
-      expect(existsSync(final)).toBe(false);
-      expect(readdirSync(join(dir, "out"))).toEqual([]);
-    } finally {
-      open.mockRestore();
-    }
-  });
-
-  test("a copy of an image tinify couldn't shrink is written whole", async () => {
-    const photo = image("photo.png");
-    t.result.toBuffer.mockImplementation(async () => new Uint8Array(6000).fill(9));
-    const final = join(dir, "out", "photo.png");
-    const spy = spyOpens();
-    try {
-      const { results } = await compressFiles([photo], safeOpts({ output: join(dir, "out") }));
-      expect(results[0]!.unchanged).toBe(true);
-      expect(spy.opened).not.toContain(final);
-      expect(readFileSync(final)).toEqual(Buffer.alloc(5000, 7));
-    } finally {
-      spy.restore();
-    }
-  });
-
-  test("a copy of a recorded image is written whole", async () => {
-    const photo = image("photo.png");
-    await compressFiles([photo], safeOpts({ record: await record() }));
-    const final = join(dir, "out", "photo.png");
-    const spy = spyOpens();
-    try {
-      const { skipped } = await compressFiles(
-        [photo],
-        safeOpts({ output: join(dir, "out"), record: await record() }),
-      );
-      expect(skipped?.[0]?.reason).toBe("already-compressed");
-      expect(spy.opened).not.toContain(final);
-      expect(readFileSync(final)).toEqual(readFileSync(photo.filePath));
-    } finally {
-      spy.restore();
-    }
-  });
-
-  test("a lock that fails to release doesn't change the outcome", async () => {
-    const photo = image("photo.png");
-    const { results, failures } = await compressFiles(
-      [photo],
-      opts({ safeWrites: { lock: failingRelease } }),
-    );
-    expect(failures).toEqual([]);
-    expect(results).toHaveLength(1);
-    expect(readFileSync(photo.filePath)).toEqual(Buffer.from(compressedBytes));
-    // And a changed original is still reported as that.
-    writeFileSync(photo.filePath, Buffer.alloc(5000, 7));
-    t.result.toBuffer.mockImplementation(async () => {
-      writeFileSync(photo.filePath, Buffer.alloc(3000, 5));
-      return compressedBytes;
-    });
-    const again = await compressFiles([photo], opts({ safeWrites: { lock: failingRelease } }));
-    expect(again.failures).toEqual([{ path: photo.filePath, message: CHANGED }]);
-  });
-
   describe("a failure once the compressed result had arrived", () => {
     test("is marked afterUpload on its error, never in the failure record", async () => {
       const photo = image("photo.png");
@@ -2610,17 +2353,15 @@ describe("safeWrites", () => {
       expect(JSON.stringify(summary)).not.toContain("afterUpload");
     });
 
-    test("a new result's file there by then, or a lock that can't be taken: marked", async () => {
-      const [a, b] = [image("a.png"), image("b.png")];
+    test("a new result's file there by then: marked", async () => {
+      const a = image("a.png");
       mkdirSync(join(dir, "out"));
       t.result.toBuffer.mockImplementation(async () => {
         writeFileSync(join(dir, "out", "a.png"), "theirs");
         return compressedBytes;
       });
       await compressFiles([a], safeOpts({ output: join(dir, "out") }));
-      await compressFiles([b], opts({ safeWrites: { lock: lockGivenUp } }));
       expect(errors()["a.png"]?.afterUpload).toBe(true);
-      expect(errors()["b.png"]?.afterUpload).toBe(true);
     });
 
     test("a failed upload isn't marked, nor a deadline passing after the result", async () => {
@@ -2628,8 +2369,12 @@ describe("safeWrites", () => {
       t.result.toBuffer.mockImplementation(() => Promise.reject(new ClientError("bad", 400)));
       await compressFiles([a], safeOpts());
       t.result.toBuffer.mockImplementation(async () => compressedBytes);
-      // The result has arrived; waiting for the lock outlasts the image's deadline.
-      await compressFiles([b], opts({ safeWrites: { lock: slowLock }, imageTimeoutMs: 100 }));
+      // The result has arrived; its width then outlasts the image's deadline.
+      t.result.width.mockImplementation(async () => {
+        await Bun.sleep(300);
+        return 800;
+      });
+      await compressFiles([b], safeOpts({ imageTimeoutMs: 100 }));
       expect(errors()["a.png"]?.message).toBe("bad");
       expect(errors()["a.png"]?.afterUpload).toBeUndefined();
       expect(errors()["b.png"]?.message).toBe("timed out; it may have used a credit");

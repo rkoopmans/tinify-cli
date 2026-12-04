@@ -123,18 +123,6 @@ export class ImageTimeoutError extends Error {
 }
 
 /**
- * A file found with `confineSymlinks` leads elsewhere by its upload: a symlink retargeted,
- * or the file replaced by one, so it may now be outside the named paths. It isn't
- * uploaded, so no credit is used. File-specific: the run carries on.
- */
-export class ChangedSinceFoundError extends Error {
-  constructor() {
-    super("changed since it was found: it now leads to another file, so it wasn't uploaded");
-    this.name = "ChangedSinceFoundError";
-  }
-}
-
-/**
  * An original changed during its upload, so its result was dropped rather than written
  * over the newer file. The upload used a credit. File-specific: the run carries on.
  */
