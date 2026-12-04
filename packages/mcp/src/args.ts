@@ -67,6 +67,7 @@ const resize = z
       .optional()
       .describe("Height in pixels, a whole number of 1 or more."),
   })
+  .strict()
   .optional()
   .describe(
     "Resize the images. scale takes exactly one of width or height; fit, cover and thumb take both.",
@@ -116,7 +117,16 @@ export const stopShape = {
   job_id: z.string().describe("The job to stop, from a compress result."),
 };
 
-const SHAPES = { tinify_compress: compressShape, tinify_compress_in_place: compressInPlaceShape };
+/** Strict: an unknown argument is refused, never silently dropped. Register these as inputSchema. */
+export const compressSchema = z.object(compressShape).strict();
+export const compressInPlaceSchema = z.object(compressInPlaceShape).strict();
+export const statusSchema = z.object(statusShape).strict();
+export const stopSchema = z.object(stopShape).strict();
+
+const SCHEMAS = {
+  tinify_compress: compressSchema,
+  tinify_compress_in_place: compressInPlaceSchema,
+};
 
 function invalid(message: string): ToolError {
   return new ToolError("invalid-arguments", message);
@@ -124,10 +134,21 @@ function invalid(message: string): ToolError {
 
 /** Checks a compress call's raw arguments and normalises them. Throws a ToolError naming the parameter. */
 export function compressParams(tool: CompressTool, args: unknown): CompressParams {
-  const parsed = z.object(SHAPES[tool]).safeParse(args ?? {});
+  if (tool === "tinify_compress_in_place" && typeof args === "object" && args !== null) {
+    for (const key of ["output_dir", "convert"]) {
+      if (key in args) {
+        throw invalid(
+          `${key}: tinify_compress_in_place replaces the originals and has no output_dir or convert; use tinify_compress to write results elsewhere or to convert`,
+        );
+      }
+    }
+  }
+  const parsed = SCHEMAS[tool].safeParse(args ?? {});
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
-    const name = issue?.path.join(".");
+    const path = issue ? [...issue.path] : [];
+    if (issue?.code === "unrecognized_keys") path.push(issue.keys[0] ?? "");
+    const name = path.join(".");
     const text = issue?.message ?? "invalid";
     throw invalid(name ? `${name}: ${text}` : `arguments: ${text}`);
   }

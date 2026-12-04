@@ -6,11 +6,12 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import {
+  compressInPlaceSchema,
   compressInPlaceShape,
   compressParams,
-  compressShape,
-  statusShape,
-  stopShape,
+  compressSchema,
+  statusSchema,
+  stopSchema,
 } from "../src/args";
 import { ToolError } from "../src/errors";
 
@@ -127,12 +128,7 @@ test("resize defaults: fit for two dimensions, scale for one", () => {
 test("tinify_compress_in_place has no convert or output_dir", () => {
   expect(Object.keys(compressInPlaceShape)).not.toContain("convert");
   expect(Object.keys(compressInPlaceShape)).not.toContain("output_dir");
-  const p = compressParams("tinify_compress_in_place", {
-    paths: ["/a.png"],
-    convert: "webp",
-    output_dir: "/o",
-  });
-  expect(p).toEqual({
+  expect(compressParams("tinify_compress_in_place", { paths: ["/a.png"] })).toEqual({
     tool: "tinify_compress_in_place",
     paths: [resolve("/a.png")],
     include_hidden: false,
@@ -143,26 +139,68 @@ test("tinify_compress_in_place has no convert or output_dir", () => {
   expect(err.message.startsWith("paths")).toBe(true);
 });
 
+test.each([
+  ["output_dir", { paths: ["/a.png"], output_dir: "/out" }],
+  ["convert", { paths: ["/a.png"], convert: "webp" }],
+])("tinify_compress_in_place refuses %s, saying it replaces originals", (key, args) => {
+  const err = refusal("tinify_compress_in_place", args);
+  expect(err.code).toBe("invalid-arguments");
+  expect(err.message.startsWith(key)).toBe(true);
+  expect(err.message).toContain("replaces the originals");
+  expect(err.message).toContain("tinify_compress ");
+  expect(err.message).not.toContain("--");
+});
+
+test("an unknown argument is refused, naming it", () => {
+  const err = refusal("tinify_compress", { paths: ["/a.png"], output_dir: "/o", foo: 1 });
+  expect(err.code).toBe("invalid-arguments");
+  expect(err.message.startsWith("foo")).toBe(true);
+  const nested = refusal("tinify_compress", {
+    paths: ["/a.png"],
+    output_dir: "/o",
+    resize: { width: 1, bar: 2 },
+  });
+  expect(nested.message.startsWith("resize.bar")).toBe(true);
+});
+
+test("a non-string in paths is refused, naming paths.0", () => {
+  const err = refusal("tinify_compress", { paths: [1], output_dir: "/o" });
+  expect(err.code).toBe("invalid-arguments");
+  expect(err.message.startsWith("paths.0")).toBe(true);
+});
+
+test("a relative path on tinify_compress_in_place is refused, naming paths", () => {
+  const err = refusal("tinify_compress_in_place", { paths: ["a.png"] });
+  expect(err.code).toBe("relative-path");
+  expect(err.message.startsWith("paths")).toBe(true);
+});
+
 test("the shapes register with the SDK and list the expected properties", async () => {
   const server = new McpServer({ name: "t", version: "0" });
   const seen: string[][] = [];
-  server.registerTool("tinify_compress", { inputSchema: compressShape }, (args) => {
+  let reached = 0;
+  server.registerTool("tinify_compress", { inputSchema: compressSchema }, (args) => {
     const paths: string[] = args.paths;
     seen.push(paths);
     return { content: [] };
   });
-  server.registerTool("tinify_compress_in_place", { inputSchema: compressInPlaceShape }, (args) => {
-    const paths: string[] = args.paths;
-    seen.push(paths);
-    return { content: [] };
-  });
-  server.registerTool("tinify_status", { inputSchema: statusShape }, (args) => {
+  server.registerTool(
+    "tinify_compress_in_place",
+    { inputSchema: compressInPlaceSchema },
+    (args) => {
+      const paths: string[] = args.paths;
+      seen.push(paths);
+      reached++;
+      return { content: [] };
+    },
+  );
+  server.registerTool("tinify_status", { inputSchema: statusSchema }, (args) => {
     const after: number = args.after;
     const id: string | undefined = args.job_id;
     seen.push([String(after), String(id)]);
     return { content: [] };
   });
-  server.registerTool("tinify_stop", { inputSchema: stopShape }, (args) => {
+  server.registerTool("tinify_stop", { inputSchema: stopSchema }, (args) => {
     const id: string = args.job_id;
     seen.push([id]);
     return { content: [] };
@@ -196,5 +234,19 @@ test("the shapes register with the SDK and list the expected properties", async 
       expect((prop as { description?: string }).description).toBeTruthy();
     }
   }
+  for (const t of tools) expect(t.inputSchema.additionalProperties).toBe(false);
+
+  let refused = false;
+  try {
+    const res = await client.callTool({
+      name: "tinify_compress_in_place",
+      arguments: { paths: ["/a.png"], output_dir: "/out" },
+    });
+    refused = res.isError === true;
+  } catch {
+    refused = true;
+  }
+  expect(refused).toBe(true);
+  expect(reached).toBe(0);
   await client.close();
 });
