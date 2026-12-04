@@ -28,15 +28,32 @@ The examples use `npx -y @tinify/mcp`, which downloads the server the first time
 claude mcp add tinify --env TINIFY_API_KEY=YOUR_API_KEY --transport stdio -- npx -y @tinify/mcp
 ```
 
-On native Windows, `npx` may need `cmd /c` in front of it. `claude mcp add` can mangle that
-`/c`, so add the server by editing the JSON config instead (see Claude desktop below).
+On native Windows, `npx` needs `cmd /c` in front of it, which `claude mcp add` can mangle.
+Add the server to `.mcp.json` in your project's folder instead, the file Claude Code reads
+for that project:
+
+```json
+{
+  "mcpServers": {
+    "tinify": {
+      "command": "cmd",
+      "args": ["/c", "npx", "-y", "@tinify/mcp"],
+      "env": { "TINIFY_API_KEY": "YOUR_API_KEY" }
+    }
+  }
+}
+```
+
+If the file is shared with the project, leave out `env` and save your key with the Tinify CLI
+instead (see above).
 
 ### Claude desktop
 
 The easiest way is the extension, which has everything inside it and asks for your key:
 
-1. Download `tinify-mcp-<version>.mcpb` from the latest
-   [release](https://github.com/tinify/tinify-cli/releases).
+1. On the [releases page](https://github.com/tinify/tinify-cli/releases), find the newest
+   release whose tag starts with `mcp-v` (the one marked Latest is the CLI's), and download
+   its `tinify-mcp-<version>.mcpb`.
 2. In Claude desktop, open **Settings > Extensions > Advanced settings** and click
    **Install Extension...** (in newer versions, **Settings > Desktop app > Extensions >
    Manage**), then choose the file.
@@ -146,6 +163,9 @@ versions use `~/.codeium/windsurf/mcp_config.json`. Add:
 }
 ```
 
+On Windows use `"command": "cmd"` and `"args": ["/c", "npx", "-y", "@tinify/mcp"]` if it fails
+to start.
+
 ## Tools
 
 All paths must be full paths; a leading `~/` is the home folder.
@@ -165,9 +185,13 @@ no key. Each compression uses one of your plan's monthly compressions.
 
 A call waits about 40 seconds. If the job isn't done by then, the call returns a `job_id`
 and the job keeps running in the background: ask for its result with `tinify_status`. A job
-stops only when it finishes or you call `tinify_stop`. Set `TINIFY_MCP_WAIT_SECONDS` in the server's
-environment to change the wait, for an app that gives up on a tool sooner (the default is
-40).
+stops only when it finishes or you call `tinify_stop`.
+
+Set `TINIFY_MCP_WAIT_SECONDS` in the server's environment to change the wait (the default is
+40). Lower it for an app that gives up on a tool sooner than a minute. Raise it in an app that
+waits longer, such as Claude Code, to have a call wait until its job is done: add
+`--env TINIFY_MCP_WAIT_SECONDS=3600` to the `claude mcp add` command above, for an hour. If the
+app gives up first, the job carries on and `tinify_status` reports it.
 
 ## License
 
