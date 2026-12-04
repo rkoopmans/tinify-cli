@@ -46,7 +46,11 @@ function commandLine(command: string, args: readonly string[]): CommandLine {
   return { cmd: [command, ...args] };
 }
 
-function exec(command: string, args: string[], cwd: string): void {
+/**
+ * Runs `command` in `cwd` until it ends, a Windows .cmd file too; throws with its output
+ * if it fails. The MCP server's e2e harness builds and installs its package with it.
+ */
+export function exec(command: string, args: string[], cwd: string): void {
   const { cmd, windowsVerbatimArguments } = commandLine(command, args);
   const result = Bun.spawnSync(cmd, {
     cwd,
