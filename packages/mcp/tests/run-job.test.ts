@@ -413,6 +413,42 @@ test("tinify_stop during a key check that never answers: the job ends stopped, t
   await Bun.sleep(400);
 });
 
+test("a stopped job's late key read never changes the key the next job set", async () => {
+  // As in index.ts: the key goes on the client, which all jobs share.
+  setTinifyKey.mockImplementation((key) => {
+    tinifyMock.default.key = key;
+  });
+  const late = Promise.withResolvers<string>();
+  getApiKey.mockImplementationOnce(() => late.promise);
+  getApiKey.mockImplementationOnce(() => Promise.resolve("next job's key"));
+  const { jobs, submit } = queue();
+  const first = submit([image("a.png")]);
+  const second = submit([image("b.png")]);
+  await until(() => getApiKey.mock.calls.length === 1);
+  jobs.stop(first.id);
+  await jobs.wait(second, Date.now() + 2000);
+  expect(second.status).toBe("done");
+  expect(tinifyMock.default.key).toBe("next job's key");
+  // The stopped job's read answers only now, after the next job set its key.
+  late.resolve("stopped job's key");
+  await Bun.sleep(20);
+  expect(tinifyMock.default.key).toBe("next job's key");
+  expect(setTinifyKey.mock.calls.map((c) => c[0])).toEqual(["next job's key"]);
+});
+
+test("after a shutdown, a late key read sets no key", async () => {
+  const late = Promise.withResolvers<string>();
+  getApiKey.mockImplementationOnce(() => late.promise);
+  const { jobs, submit } = queue();
+  const job = submit([image("a.png")]);
+  await until(() => getApiKey.mock.calls.length === 1);
+  await jobs.shutdown(1000);
+  expect(job.status).toBe("stopped");
+  late.resolve("k");
+  await Bun.sleep(20);
+  expect(setTinifyKey).not.toHaveBeenCalled();
+});
+
 test("shutdown during a key check that never answers ends the job at once", async () => {
   let checking = false;
   const { jobs, submit } = queue({

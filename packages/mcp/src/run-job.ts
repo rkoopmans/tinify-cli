@@ -100,6 +100,11 @@ export function compressJobRunner(deps: RunJobDeps): JobRunner<CompressParams> {
         },
         {
           ...deps,
+          // The client's key is shared by every job. Once this one is stopped, the next
+          // job may have set its own, which a late read of this job's must not replace.
+          setTinifyKey: (key) => {
+            if (!job.stopSignal.aborted && !job.shutdownSignal.aborted) deps.setTinifyKey(key);
+          },
           validateKey: withDeadline(deps.validateKey, deps.keyCheckTimeoutMs ?? 60_000),
         },
       );
