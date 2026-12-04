@@ -29,6 +29,8 @@ export class ToolError extends Error {
 /** Maps core's coded errors to tool errors. Returns undefined for anything else. */
 export function fromCoreError(err: unknown): ToolError | undefined {
   if (!(err instanceof CliError)) return undefined;
+  // The system's reason, when core kept one: it names the path and what refused it.
+  const why = err.reason === undefined ? "" : ` (${err.reason})`;
   switch (err.code) {
     case undefined:
       return undefined;
@@ -47,12 +49,12 @@ export function fromCoreError(err: unknown): ToolError | undefined {
     case "output-not-creatable":
       return new ToolError(
         "output-dir-unusable",
-        "output_dir doesn't exist and can't be created; name a folder that can be created",
+        `output_dir doesn't exist and can't be created${why}; name a folder that can be created`,
       );
     case "output-not-writable":
       return new ToolError(
         "output-dir-unusable",
-        "output_dir is not writable; name a folder you can write to",
+        `output_dir is not writable${why}; name a folder you can write to`,
       );
     case "no-key":
       return new ToolError(

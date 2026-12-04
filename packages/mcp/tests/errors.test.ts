@@ -80,6 +80,28 @@ test("output_dir problems are worded with the parameter", () => {
   expect(msg).toContain("output_dir");
 });
 
+test("output_dir problems keep the system's reason", () => {
+  const mkdir = "EACCES: permission denied, mkdir '/x/out'";
+  const created = fromCoreError(
+    new CliError(`--output=/x/out can't be created: ${mkdir}`, 1, "output-not-creatable", mkdir),
+  );
+  expect(created?.code).toBe("output-dir-unusable");
+  expect(created?.message).toBe(
+    `output_dir doesn't exist and can't be created (${mkdir}); name a folder that can be created`,
+  );
+  const access = "EROFS: read-only file system, access '/x/out'";
+  const writable = fromCoreError(
+    new CliError("--output=/x/out is not writable", 1, "output-not-writable", access),
+  );
+  expect(writable?.message).toBe(
+    `output_dir is not writable (${access}); name a folder you can write to`,
+  );
+  // Without a reason, as before.
+  expect(fromCoreError(new CliError("x", 1, "output-not-writable"))?.message).toBe(
+    "output_dir is not writable; name a folder you can write to",
+  );
+});
+
 test("an output collision names both images in full", () => {
   const err = new OutputCollisionError("/out/a.png", "/in/x/a.png");
   const msg = failureMessage(err);

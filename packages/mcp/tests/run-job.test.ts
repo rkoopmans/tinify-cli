@@ -168,6 +168,21 @@ test("a dry run needs no key and uploads nothing", async () => {
   expect(statSync(a).size).toBe(5000);
 });
 
+test("an output_dir that can't be created: output-dir-unusable, saying why", async () => {
+  const blocker = join(dir, "blocker");
+  writeFileSync(blocker, "a file");
+  const report = await run("tinify_compress", {
+    paths: [image("a.png")],
+    output_dir: join(blocker, "out"),
+  });
+  expect(report.error?.code).toBe("output-dir-unusable");
+  expect(report.error?.message).toMatch(
+    /^output_dir doesn't exist and can't be created \(E[A-Z]+: .+\); /,
+  );
+  expect(report.error?.message).not.toMatch(/--\w/);
+  expect(uploads()).toBe(0);
+});
+
 test("no images found: the job fails with no-images", async () => {
   const report = await run("tinify_compress_in_place", { paths: [dir] });
   expect(report.status).toBe("failed");
