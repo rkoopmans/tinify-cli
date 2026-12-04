@@ -5,6 +5,7 @@ import type {
   ServerNotification,
   ServerRequest,
 } from "@modelcontextprotocol/sdk/types.js";
+import type { z } from "zod/v4";
 
 import {
   compressInPlaceSchema,
@@ -16,79 +17,92 @@ import {
 import type { CompressParams, CompressTool } from "./args";
 import { ToolError } from "./errors";
 import type { Job, Jobs } from "./jobs";
-import { toolResult } from "./results";
+import { errorResult, toolResult } from "./results";
 
 export interface ServerDeps {
   jobs: Jobs<CompressParams>;
   account: () => Promise<CallToolResult>;
   waitMs: number;
   version: string;
+  /** Must be the same clock as the Jobs' `now`: deadlines from one are compared against the other. */
   now?: () => number;
 }
 
-const INSTRUCTIONS =
-  "Tinify compresses, converts and resizes images with the Tinify API. Compress calls spend credits, and dry_run: true is free. " +
-  "tinify_compress writes results to output_dir; tinify_compress_in_place replaces the originals. Paths must be full paths. " +
-  "A call waits about 40 seconds; if the job isn't finished it returns a job_id, and tinify_status with that job_id and the report's next_after as `after` waits for more. " +
-  "Ending a call doesn't stop its job: only tinify_stop does.";
+/** "40 seconds", "1 second", or "under a second". */
+function waitPhrase(waitMs: number): string {
+  const seconds = Math.round(waitMs / 1000);
+  if (seconds < 1) return "under a second";
+  return seconds === 1 ? "1 second" : `${seconds} seconds`;
+}
 
-const WAIT_NOTE =
-  "A call waits about 40 seconds. If the job is still running it returns the results so far and a job_id: pass it to tinify_status (with next_after as `after`) to keep waiting. Only tinify_stop stops a job; cancelling a call doesn't.";
-
-const COMPRESS_DESCRIPTION =
-  "Compresses images (PNG, JPEG, WebP, AVIF) with the Tinify API, optionally converting or resizing them, and writes the results to output_dir. " +
-  "It spends credits: one per image, plus one for a resize and one for a conversion; a dry run (dry_run: true) is free. " +
-  `Paths must be full paths; \`~\` is allowed. ${WAIT_NOTE}`;
-
-const IN_PLACE_DESCRIPTION =
-  "Compresses images (PNG, JPEG, WebP, AVIF) with the Tinify API and replaces the originals with the results; the originals are gone afterwards. " +
-  "It spends credits: one per image, plus one for a resize; a dry run (dry_run: true) is free. " +
-  `Paths must be full paths; \`~\` is allowed. ${WAIT_NOTE}`;
-
-const STATUS_DESCRIPTION =
-  "Reports on a compress job, waiting about 40 seconds for more results if it is still running. " +
-  "Pass the job_id from a compress result (default: the latest job) and its next_after as `after` to get only new entries. " +
-  "It spends no credits. Only tinify_stop stops a job.";
-
-const STOP_DESCRIPTION =
-  "Stops a compress job after the images in progress, and reports what was done. Images not yet started are left alone. " +
-  "Takes the job_id from a compress result. Only this tool stops a job.";
-
-const ACCOUNT_DESCRIPTION =
-  "Reports the Tinify account: whether an API key is set and how many compressions this month have been used. It spends no credits.";
-
-/** The shape of every tool failure: a stable code and a message, as data and as text. */
-export function errorResult(err: unknown): CallToolResult {
-  const error =
-    err instanceof ToolError
-      ? { code: err.code, message: err.message }
-      : { code: "internal", message: err instanceof Error ? err.message : String(err) };
+function texts(waitMs: number) {
+  const wait = waitPhrase(waitMs);
+  const waitNote =
+    `A call waits about ${wait}. If the job is still running it returns the results so far and a job_id: ` +
+    "pass it to tinify_status (with next_after as `after`) to keep waiting. Only tinify_stop stops a job; cancelling a call doesn't.";
+  const paths = "Paths must be full paths; `~` is allowed.";
   return {
-    isError: true,
-    structuredContent: { error },
-    content: [{ type: "text", text: `${error.code}: ${error.message}` }],
+    instructions:
+      "Tinify compresses, converts and resizes images with the Tinify API. Compress calls spend credits, and dry_run: true is free. " +
+      `tinify_compress writes results to output_dir; tinify_compress_in_place replaces the originals. ${paths} ` +
+      `A call waits about ${wait}; if the job isn't finished it returns a job_id, and tinify_status with that job_id and the report's next_after as \`after\` waits for more. ` +
+      "Ending a call doesn't stop its job: only tinify_stop does.",
+    compress:
+      "Compresses images (PNG, JPEG, WebP, AVIF) with the Tinify API, optionally converting or resizing them, and writes the results to output_dir. " +
+      "It spends credits: one per image, plus one for a resize and one for a conversion; a dry run (dry_run: true) is free. " +
+      `${paths} ${waitNote}`,
+    inPlace:
+      "Compresses images (PNG, JPEG, WebP, AVIF) with the Tinify API and replaces the originals with the results; the originals are gone afterwards. " +
+      "It spends credits: one per image, plus one for a resize; a dry run (dry_run: true) is free. " +
+      `${paths} ${waitNote}`,
+    status:
+      `Reports on a compress job, waiting about ${wait} for more results if it is still running. ` +
+      "Pass the job_id from a compress result (default: the latest job) and its next_after as `after` to get only new entries. " +
+      "It spends no credits. Only tinify_stop stops a job.",
+    stop:
+      "Stops a compress job after the images in progress, and reports what was done. Images not yet started are left alone. " +
+      "Takes the job_id from a compress result. Only this tool stops a job.",
+    account:
+      "Reports the Tinify account: whether an API key is set and how many compressions this month have been used. It spends no credits.",
+  };
+}
+
+type Extra = RequestHandlerExtra<ServerRequest, ServerNotification>;
+type Result = Promise<CallToolResult>;
+
+/** Turns anything a handler throws into the error shape. A handler may ignore its arguments. */
+function safe(handler: () => Result): (extra: Extra) => Result;
+function safe<A>(handler: (args: A, extra: Extra) => Result): (args: A, extra: Extra) => Result;
+function safe(handler: (...args: never[]) => Result) {
+  return async (...args: never[]): Result => {
+    try {
+      return await handler(...args);
+    } catch (err) {
+      return errorResult(err);
+    }
   };
 }
 
 export function createServer(deps: ServerDeps): McpServer {
   const { jobs, waitMs } = deps;
   const now = deps.now ?? Date.now;
+  const text = texts(waitMs);
   const server = new McpServer(
     { name: "tinify", version: deps.version },
-    { instructions: INSTRUCTIONS },
+    { instructions: text.instructions },
   );
 
-  type Extra = RequestHandlerExtra<ServerRequest, ServerNotification>;
-  type Handler<A> = (args: A, extra: Extra) => Promise<CallToolResult>;
-  const safe =
-    <A>(handler: Handler<A>): Handler<A> =>
-    async (args, extra) => {
-      try {
-        return await handler(args, extra);
-      } catch (err) {
-        return errorResult(err);
-      }
-    };
+  // The SDK reports a schema failure (and an unknown tool) as text only. Give it our shape,
+  // with a stable code. If the SDK renames this method the override does nothing: the test
+  // for it fails, and at runtime the SDK's own text-only error comes back.
+  (server as unknown as { createToolError: (message: string) => CallToolResult }).createToolError =
+    (message) =>
+      errorResult(
+        new ToolError(
+          "invalid-arguments",
+          message.replace(/^MCP error -32602: Input validation error: /, ""),
+        ),
+      );
 
   const waitFor = (job: Job, deadline: number, extra: Extra) => {
     // oxlint-disable-next-line no-underscore-dangle -- the protocol's name for it
@@ -97,11 +111,12 @@ export function createServer(deps: ServerDeps): McpServer {
       token === undefined
         ? undefined
         : (progress: number, total: number) => {
+            // Outside-symlink skips come before the image count is known: no total then.
             // A failed notification must not fail the call.
             extra
               .sendNotification({
                 method: "notifications/progress",
-                params: { progressToken: token, progress, total },
+                params: { progressToken: token, progress, ...(total > 0 ? { total } : {}) },
               })
               .catch(() => {});
           };
@@ -109,7 +124,7 @@ export function createServer(deps: ServerDeps): McpServer {
   };
 
   const compress = (tool: CompressTool) =>
-    safe(async (args, extra) => {
+    safe(async (args: z.infer<typeof compressSchema>, extra: Extra) => {
       const deadline = now() + waitMs;
       const params = compressParams(tool, args);
       const job = jobs.submit(params, params.dry_run);
@@ -121,7 +136,7 @@ export function createServer(deps: ServerDeps): McpServer {
     "tinify_compress",
     {
       title: "Compress images",
-      description: COMPRESS_DESCRIPTION,
+      description: text.compress,
       inputSchema: compressSchema,
       annotations: {
         readOnlyHint: false,
@@ -137,7 +152,7 @@ export function createServer(deps: ServerDeps): McpServer {
     "tinify_compress_in_place",
     {
       title: "Compress images in place",
-      description: IN_PLACE_DESCRIPTION,
+      description: text.inPlace,
       inputSchema: compressInPlaceSchema,
       annotations: {
         readOnlyHint: false,
@@ -153,11 +168,11 @@ export function createServer(deps: ServerDeps): McpServer {
     "tinify_status",
     {
       title: "Job status",
-      description: STATUS_DESCRIPTION,
+      description: text.status,
       inputSchema: statusSchema,
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
-    safe(async (args, extra) => {
+    safe(async (args: z.infer<typeof statusSchema>, extra: Extra) => {
       const deadline = now() + waitMs;
       const job = jobs.get(args.job_id);
       await waitFor(job, deadline, extra);
@@ -169,7 +184,7 @@ export function createServer(deps: ServerDeps): McpServer {
     "tinify_stop",
     {
       title: "Stop a job",
-      description: STOP_DESCRIPTION,
+      description: text.stop,
       inputSchema: stopSchema,
       annotations: {
         readOnlyHint: false,
@@ -178,14 +193,16 @@ export function createServer(deps: ServerDeps): McpServer {
         openWorldHint: false,
       },
     },
-    safe(async (args) => toolResult(jobs.report(jobs.stop(args.job_id), 0))),
+    safe(async (args: z.infer<typeof stopSchema>) =>
+      toolResult(jobs.report(jobs.stop(args.job_id), 0)),
+    ),
   );
 
   server.registerTool(
     "tinify_account",
     {
       title: "Account",
-      description: ACCOUNT_DESCRIPTION,
+      description: text.account,
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
     async () => {

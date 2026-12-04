@@ -13,8 +13,9 @@ import pkg from "../package.json";
 import type { CompressParams } from "./args";
 import { ToolError } from "./errors";
 import { DEFAULT_LIMITS, Jobs } from "./jobs";
+import { errorResult } from "./results";
 import { compressJobRunner } from "./run-job";
-import { createServer, errorResult } from "./server";
+import { createServer } from "./server";
 import { settings } from "./settings";
 import { useStderrConsole } from "./stderr-console";
 

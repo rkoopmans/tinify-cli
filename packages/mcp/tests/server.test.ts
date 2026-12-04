@@ -61,7 +61,7 @@ async function setup(waitMs: number) {
   const client = new Client({ name: "c", version: "0" });
   clients.push(client);
   await Promise.all([server.connect(a), client.connect(b)]);
-  return { client, jobs, started };
+  return { client, jobs, started, server };
 }
 
 const COMPRESS = { paths: ["/a.png", "/b.png"], output_dir: "/out" };
@@ -163,18 +163,23 @@ test("a slow job returns job_id and results so far at the wait; tinify_status re
 });
 
 test("the wait counts time spent in the queue", async () => {
-  const { client, started } = await setup(150);
+  const { client, started } = await setup(400);
   const first = call(client, "tinify_compress", COMPRESS);
   await sleep(10);
   expect(started).toHaveLength(1);
   const t0 = Date.now();
-  const queued = report(await call(client, "tinify_compress", COMPRESS));
-  const elapsed = Date.now() - t0;
-  expect(queued.status).toBe("queued");
-  expect(elapsed).toBeGreaterThanOrEqual(130);
-  expect(elapsed).toBeLessThan(400);
-  expect(started).toHaveLength(1);
+  const second = call(client, "tinify_compress", COMPRESS);
+  // The first job ends late in the second call's wait: the second starts, and the call
+  // must still end at its own deadline (400 ms after entry), not 400 ms after it started.
+  await sleep(350);
   started[0]!.done.resolve();
+  const queued = report(await second);
+  const elapsed = Date.now() - t0;
+  expect(started).toHaveLength(2);
+  expect(queued.status).toBe("running");
+  expect(elapsed).toBeGreaterThanOrEqual(380);
+  expect(elapsed).toBeLessThan(650);
+  started[1]!.done.resolve();
   await first;
 });
 
@@ -212,7 +217,8 @@ test("tinify_stop stops the job; a cancelled tinify_status doesn't", async () =>
   const stopped = report(await call(client, "tinify_stop", { job_id: run.job.id }));
   expect(Date.now() - t0).toBeLessThan(1000);
   expect(run.job.stopSignal.aborted).toBe(true);
-  expect(["running", "stopped"]).toContain(stopped.status);
+  // The runner ends the job after this report was made.
+  expect(stopped.status).toBe("running");
   const after = report(await first);
   expect(after.status).toBe("stopped");
 });
@@ -247,13 +253,108 @@ test("an argument error is a tool error naming the parameter, with code", async 
   expect(error.message).toContain("output_dir");
   expect(res.content).toEqual([{ type: "text", text: `invalid-arguments: ${error.message}` }]);
   expect(started).toHaveLength(0);
+});
 
-  const unknown = (await call(client, "tinify_compress_in_place", {
+const errorOf = (res: unknown) =>
+  (res as CallToolResult).structuredContent as { error: { code: string; message: string } };
+
+test("arguments the SDK refuses come back with code invalid-arguments", async () => {
+  const { client, started } = await setup(50);
+  const extra = (await call(client, "tinify_compress_in_place", {
     paths: ["/a.png"],
     output_dir: "/out",
-  }).catch((e: unknown) => e)) as CallToolResult | Error;
-  expect(unknown instanceof Error || unknown.isError === true).toBe(true);
+  })) as CallToolResult;
+  expect(extra.isError).toBe(true);
+  expect(errorOf(extra).error.code).toBe("invalid-arguments");
+  expect(errorOf(extra).error.message).toContain("output_dir");
+  expect(errorOf(extra).error.message).not.toContain("MCP error");
+
+  const wrongType = (await call(client, "tinify_compress", {
+    paths: "x",
+    output_dir: "/out",
+  })) as CallToolResult;
+  expect(wrongType.isError).toBe(true);
+  expect(errorOf(wrongType).error.code).toBe("invalid-arguments");
+  expect(errorOf(wrongType).error.message).toContain("paths");
   expect(started).toHaveLength(0);
+});
+
+test("the instructions and descriptions follow waitMs and mention ~", async () => {
+  const forty = await setup(40_000);
+  expect(forty.client.getInstructions()).toContain("about 40 seconds");
+  expect(forty.client.getInstructions()).toContain("~");
+  const twelve = await setup(12_000);
+  expect(twelve.client.getInstructions()).toContain("about 12 seconds");
+  expect(twelve.client.getInstructions()).not.toContain("40 seconds");
+  const { tools } = await twelve.client.listTools();
+  for (const t of tools.filter((x) => x.name !== "tinify_stop" && x.name !== "tinify_account")) {
+    expect(t.description).toContain("about 12 seconds");
+  }
+  const short = await setup(50);
+  expect(short.client.getInstructions()).toContain("under a second");
+});
+
+test("a failing progress notification doesn't fail the call", async () => {
+  const { client, started, server } = await setup(5000);
+  const pending = call(client, "tinify_compress", COMPRESS, { onprogress: () => {} });
+  await sleep(10);
+  const run = started[0]!;
+  server.server.notification = () => Promise.reject(new Error("transport gone"));
+  run.job.setImageCount(2);
+  run.job.add({ kind: "result", result: image("a.png") });
+  await sleep(10);
+  run.job.add({ kind: "result", result: image("b.png") });
+  run.done.resolve();
+  const res = (await pending) as CallToolResult;
+  expect(res.isError).toBeUndefined();
+  expect(report(res).status).toBe("done");
+});
+
+test("no progress notifications are sent without a progress token", async () => {
+  const { client, started, server } = await setup(5000);
+  let sent = 0;
+  const original = server.server.notification.bind(server.server);
+  server.server.notification = (...args: Parameters<typeof original>) => {
+    sent++;
+    return original(...args);
+  };
+  const pending = call(client, "tinify_compress", COMPRESS);
+  await sleep(10);
+  const run = started[0]!;
+  run.job.setImageCount(2);
+  run.job.add({ kind: "result", result: image("a.png") });
+  await sleep(10);
+  run.done.resolve();
+  await pending;
+  expect(sent).toBe(0);
+});
+
+test("progress leaves out the total while the image count is unknown", async () => {
+  const { client, started } = await setup(5000);
+  const seen: Array<{ progress: number; total?: number }> = [];
+  const pending = call(client, "tinify_compress", COMPRESS, {
+    onprogress: (p: { progress: number; total?: number }) => seen.push(p),
+  });
+  await sleep(10);
+  const run = started[0]!;
+  run.job.add({
+    kind: "skipped",
+    skipped: { path: "/l", outputPath: "/l", reason: "outside-named-paths" },
+  });
+  await sleep(10);
+  run.done.resolve();
+  await pending;
+  expect(seen).toHaveLength(1);
+  expect(seen[0]?.progress).toBe(1);
+  expect(seen[0]?.total).toBeUndefined();
+});
+
+test("every tool that takes arguments lists additionalProperties: false", async () => {
+  const { client } = await setup(50);
+  const { tools } = await client.listTools();
+  for (const t of tools.filter((x) => x.name !== "tinify_account")) {
+    expect(t.inputSchema.additionalProperties).toBe(false);
+  }
 });
 
 test("tinify_status for an unknown job: unknown-job", async () => {

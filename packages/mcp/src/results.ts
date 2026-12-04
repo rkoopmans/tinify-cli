@@ -1,6 +1,7 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { formatBytes } from "@tinify/core/bytes";
 
+import { ToolError } from "./errors";
 import type { JobReport, JobSkip } from "./jobs";
 
 const MAX_TEXT = 4000;
@@ -106,4 +107,18 @@ export function toolResult(report: JobReport): CallToolResult {
   };
   if (report.error) result.isError = true;
   return result;
+}
+
+/** The shape of every tool failure: a stable code and a message, as data and as text. */
+export function errorResult(err: unknown): CallToolResult {
+  if (!(err instanceof ToolError)) console.error(err); // stderr: the stack isn't lost
+  const error =
+    err instanceof ToolError
+      ? { code: err.code, message: err.message }
+      : { code: "internal", message: err instanceof Error ? err.message : String(err) };
+  return {
+    isError: true,
+    structuredContent: { error },
+    content: [{ type: "text", text: `${error.code}: ${error.message}` }],
+  };
 }
