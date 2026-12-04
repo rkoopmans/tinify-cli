@@ -22,6 +22,8 @@ export interface Totals {
   bytes_before: number;
   bytes_after: number;
   bytes_saved: number;
+  /** Images uploaded, or in a dry run that would be: one per result. */
+  uploaded: number;
   estimated_compressions: number;
   compressions_this_month: number | null;
 }
@@ -95,6 +97,7 @@ export class Job {
   private images = 0;
   private counts = { compressed: 0, unchanged: 0, skipped: 0, failed: 0 };
   private bytes = { before: 0, after: 0, estimated: 0 };
+  private uploads = 0;
   private readonly listeners = new Set<() => void>();
 
   constructor(
@@ -133,6 +136,7 @@ export class Job {
         this.bytes.before += input.size;
         this.bytes.after += unchanged ? input.size : output.size;
       }
+      this.uploads++;
       this.bytes.estimated += this.costPerImage;
     } else if (entry.kind === "skipped") {
       this.counts.skipped++;
@@ -177,6 +181,7 @@ export class Job {
       bytes_before: this.bytes.before,
       bytes_after: this.bytes.after,
       bytes_saved: this.bytes.before - this.bytes.after,
+      uploaded: this.uploads,
       estimated_compressions: this.bytes.estimated,
       compressions_this_month: this.compressionsThisMonth,
     };

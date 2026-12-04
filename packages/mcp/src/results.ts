@@ -71,9 +71,9 @@ export function summaryText(report: JobReport): string {
       `Saved ${formatBytes(totals.bytes_saved)} of ${formatBytes(totals.bytes_before)} (${percent}%).`,
     );
   }
-  if (totals.estimated_compressions > 0) {
+  if (totals.uploaded > 0) {
     lines.push(
-      `Compressions: about ${totals.estimated_compressions} ${report.dryRun ? "would be used" : "used"} by this job.`,
+      `${totals.uploaded} images ${report.dryRun ? "would be uploaded" : "uploaded"}, using about ${totals.estimated_compressions} compressions.`,
     );
   }
   if (totals.compressions_this_month !== null) {

@@ -12,6 +12,7 @@ const totals: Totals = {
   bytes_before: 0,
   bytes_after: 0,
   bytes_saved: 0,
+  uploaded: 0,
   estimated_compressions: 0,
   compressions_this_month: null,
 };
@@ -120,4 +121,15 @@ test("with no failure but the images never processed, there is no Failures list"
   );
   expect(text).toContain("0 failed, 1 not processed.");
   expect(text).not.toContain("Failures:");
+});
+
+test("the text gives the images uploaded and the compressions they used, or would", () => {
+  const counts = { ...totals, images: 3, compressed: 2, unchanged: 1, uploaded: 3 };
+  const real = summaryText(report({ totals: { ...counts, estimated_compressions: 6 } }));
+  expect(real).toContain("3 images uploaded, using about 6 compressions.");
+  const dry = summaryText(
+    report({ dryRun: true, totals: { ...counts, estimated_compressions: 3 } }),
+  );
+  expect(dry).toContain("3 images would be uploaded, using about 3 compressions.");
+  expect(summaryText(report())).not.toContain("uploaded,");
 });

@@ -435,6 +435,7 @@ test("totals: bytes and estimated compressions add up from results; unchanged co
     bytes_before: 1500,
     bytes_after: 900,
     bytes_saved: 600,
+    uploaded: 3,
     estimated_compressions: 6,
     compressions_this_month: 42,
   });

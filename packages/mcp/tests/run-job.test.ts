@@ -115,6 +115,7 @@ test("tinify_compress writes into output_dir and reports full paths, totals and 
     bytes_before: 5000,
     bytes_after: 1000,
     bytes_saved: 4000,
+    uploaded: 1,
     estimated_compressions: 2,
   });
   expect(new Uint8Array(readFileSync(a))).toEqual(content(5000));
