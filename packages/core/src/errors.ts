@@ -15,13 +15,15 @@ export type ErrorCode =
 /**
  * An error whose message is written for the user. Library code throws it
  * instead of calling `process.exit`; only `main()` decides how the process ends.
- * `code`, when set, names the reason for callers that don't show `message` as is.
+ * `code`, when set, names the reason for callers that don't show `message` as is, and
+ * `reason`, when set, is the system's own message about what failed, for them to keep.
  */
 export class CliError extends Error {
   constructor(
     message: string,
     readonly exitCode = 1,
     readonly code?: ErrorCode,
+    readonly reason?: string,
   ) {
     super(message);
     this.name = "CliError";

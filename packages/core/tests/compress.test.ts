@@ -936,7 +936,7 @@ describe("local destination is checked before anything is uploaded", () => {
     expect(err.code).toBe("output-is-file");
   });
 
-  test("--output that can't be created: CliError code output-not-creatable", async () => {
+  test("--output that can't be created: CliError code output-not-creatable, with the reason", async () => {
     const blocker = join(dir, "blocker");
     writeFileSync(blocker, "a file");
     const err = await compressFiles(
@@ -944,6 +944,8 @@ describe("local destination is checked before anything is uploaded", () => {
       opts({ output: join(blocker, "sub") }),
     ).catch((e) => e);
     expect(err.code).toBe("output-not-creatable");
+    expect(err.reason).toStartWith(IS_WINDOWS ? "E" : "ENOTDIR");
+    expect(err.message).toBe(`--output=${join(blocker, "sub")} can't be created: ${err.reason}`);
   });
 
   test.skipIf(IS_ROOT || IS_WINDOWS)(
@@ -957,6 +959,8 @@ describe("local destination is checked before anything is uploaded", () => {
           (e) => e,
         );
         expect(err.code).toBe("output-not-writable");
+        expect(err.reason).toStartWith("EACCES");
+        expect(err.message).toBe(`--output=${out} is not writable`);
       } finally {
         chmodSync(out, 0o700);
       }

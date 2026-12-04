@@ -259,11 +259,12 @@ async function checkOutputDir(dir: string, dryRun: boolean): Promise<void> {
         `--output=${dir} can't be created: ${err.message}`,
         1,
         "output-not-creatable",
+        err.message,
       );
     });
   }
-  await access(dir, constants.W_OK).catch(() => {
-    throw new CliError(`--output=${dir} is not writable`, 1, "output-not-writable");
+  await access(dir, constants.W_OK).catch((err: Error) => {
+    throw new CliError(`--output=${dir} is not writable`, 1, "output-not-writable", err.message);
   });
 }
 
