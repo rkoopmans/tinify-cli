@@ -75,6 +75,11 @@ export async function checkAccount(deps: AccountDeps): Promise<CallToolResult> {
     });
 
   let response: Response;
+  // The deadline is a plain timer, cleared once the request settles. AbortSignal.timeout's
+  // timer doesn't keep the process awake, and under Bun on Windows a request that never
+  // answers then waited forever: nothing else was left to wake the event loop.
+  const deadline = new AbortController();
+  const timer = setTimeout(() => deadline.abort(), deps.timeoutMs ?? 30_000);
   try {
     response = await deps.fetch(`${deps.endpoint.replace(/\/$/, "")}/shrink`, {
       method: "POST",
@@ -82,7 +87,7 @@ export async function checkAccount(deps: AccountDeps): Promise<CallToolResult> {
         authorization: `Basic ${Buffer.from(`api:${key}`).toString("base64")}`,
         "user-agent": deps.userAgent,
       },
-      signal: AbortSignal.timeout(deps.timeoutMs ?? 30_000),
+      signal: deadline.signal,
     });
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
@@ -92,6 +97,8 @@ export async function checkAccount(deps: AccountDeps): Promise<CallToolResult> {
       monthly_limit_reached: false,
       message: `Couldn't check the key: ${reason}. Try again in a moment.`,
     });
+  } finally {
+    clearTimeout(timer);
   }
 
   const header = response.headers.get("compression-count");
