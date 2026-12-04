@@ -504,6 +504,8 @@ jobs:
   #     Ed25519 key pair:
   #       tinify.com. IN TXT "v=MCPv1; k=ed25519; p=<public key, base64>"
   #   - an MCP_REGISTRY_PRIVATE_KEY repository secret holding its private key, in hex.
+  #     mcp-publisher gets it in its MCP_PRIVATE_KEY environment variable, not as
+  #     --private-key, which would show it to every process on the runner.
   # https://github.com/modelcontextprotocol/registry/blob/v1.8.10/docs/modelcontextprotocol-io/authentication.mdx
   # shows how to make both with openssl.
   mcp-registry:
@@ -535,16 +537,17 @@ jobs:
 
       - name: Publish server.json to the MCP Registry
         env:
-          MCP_REGISTRY_PRIVATE_KEY: ${{ secrets.MCP_REGISTRY_PRIVATE_KEY }}
+          # mcp-publisher reads the key from here (see the mcp-registry job's comment).
+          MCP_PRIVATE_KEY: ${{ secrets.MCP_REGISTRY_PRIVATE_KEY }}
           VERSION: ${{ needs.mcp-build.outputs.version }}
         run: |
           if curl -fsSo /dev/null "https://registry.modelcontextprotocol.io/v0/servers/com.tinify%2Fmcp/versions/$VERSION"; then
             echo "com.tinify/mcp $VERSION is already in the MCP Registry"
             exit 0
           fi
-          if [ -z "$MCP_REGISTRY_PRIVATE_KEY" ]; then
+          if [ -z "$MCP_PRIVATE_KEY" ]; then
             echo "::error::There's no MCP_REGISTRY_PRIVATE_KEY secret (see the mcp-registry job's comment)"
             exit 1
           fi
-          mcp-publisher login dns --domain tinify.com --private-key "$MCP_REGISTRY_PRIVATE_KEY"
+          mcp-publisher login dns --domain tinify.com
           mcp-publisher publish packages/mcp/server.json
