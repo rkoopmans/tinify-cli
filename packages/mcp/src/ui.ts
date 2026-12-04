@@ -1,4 +1,4 @@
-import type { UI } from "@tinify/core/compress";
+import { failedAfterUpload, type UI } from "@tinify/core/compress";
 import tinify from "tinify";
 
 import { failureMessage, ToolError } from "./errors";
@@ -21,7 +21,12 @@ export function jobUI(
     onFileSkipped: (skipped) => job.add({ kind: "skipped", skipped }),
     onFileError(filePath, error) {
       failed.add(filePath);
-      job.add({ kind: "failure", failure: { path: filePath, message: failureMessage(error) } });
+      job.add({
+        kind: "failure",
+        failure: { path: filePath, message: failureMessage(error) },
+        // Uploaded and compressed, then refused: it used credits all the same.
+        ...(failedAfterUpload(error) ? { afterUpload: true as const } : {}),
+      });
       if (error instanceof tinify.AccountError && error.status === 429) limitReached = true;
     },
     async finish(summary) {

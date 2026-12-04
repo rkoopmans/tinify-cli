@@ -492,6 +492,26 @@ test("totals: bytes and estimated compressions add up from results; unchanged co
   });
 });
 
+test("a failure after its result arrived counts as uploaded, at the estimated cost", async () => {
+  const { jobs } = harness();
+  const job = jobs.submit("a", false);
+  await tick();
+  job.costPerImage = 2;
+  job.add({
+    kind: "failure",
+    failure: { path: "/changed", message: "changed" },
+    afterUpload: true,
+  });
+  job.add(failure("/f"));
+  const report = jobs.report(job, 0);
+  expect(report.totals).toMatchObject({ failed: 2, uploaded: 1, estimated_compressions: 2 });
+  // The report's entries are the failures as they were, with nothing added.
+  expect(report.failures).toEqual([
+    { n: 1, path: "/changed", message: "changed" },
+    { n: 2, path: "/f", message: "bad" },
+  ]);
+});
+
 test("a runner that throws synchronously fails its job and doesn't jam the queue", async () => {
   const clock = { t: 0 };
   const seen: string[] = [];

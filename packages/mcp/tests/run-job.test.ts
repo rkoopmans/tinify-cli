@@ -158,6 +158,30 @@ test("tinify_compress_in_place replaces originals", async () => {
   expect(statSync(a).size).toBe(1000);
 });
 
+test("an original changed while compressing counts one upload and one credit", async () => {
+  const a = image("a.png");
+  tinifyMock.result.toBuffer.mockImplementation(async () => {
+    writeFileSync(a, content(3000)); // edited during the upload
+    return new Uint8Array(1000);
+  });
+  const report = await run("tinify_compress_in_place", { paths: [a] });
+  expect(report.failures.map((f) => f.message)).toEqual([
+    "changed while compressing, so it wasn't replaced; its result was dropped",
+  ]);
+  expect(report.failures[0]).toEqual({ n: 1, path: a, message: expect.any(String) });
+  expect(report.totals).toMatchObject({ failed: 1, uploaded: 1, estimated_compressions: 1 });
+  expect(summaryText(report)).toContain("1 images uploaded, using about 1 compressions.");
+  expect(new Uint8Array(readFileSync(a))).toEqual(content(3000));
+});
+
+test("an upload that fails counts no upload and no credit", async () => {
+  tinifyMock.result.toBuffer.mockImplementation(() =>
+    Promise.reject(new tinifyMock.default.ClientError("bad image", 400)),
+  );
+  const report = await run("tinify_compress_in_place", { paths: [image("a.png")] });
+  expect(report.totals).toMatchObject({ failed: 1, uploaded: 0, estimated_compressions: 0 });
+});
+
 test("a dry run needs no key and uploads nothing", async () => {
   const a = image("a.png");
   const report = await run("tinify_compress_in_place", { paths: [a], dry_run: true });

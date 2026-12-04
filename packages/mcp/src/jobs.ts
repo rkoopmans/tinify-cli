@@ -11,7 +11,8 @@ export type JobSkip = Omit<SkippedFile, "reason"> & { reason: SkipReason | "outs
 export type NewEntry =
   | { kind: "result"; result: CompressResult }
   | { kind: "skipped"; skipped: JobSkip }
-  | { kind: "failure"; failure: FileFailure };
+  /** `afterUpload`: it failed after its compressed result arrived, so it used credits. */
+  | { kind: "failure"; failure: FileFailure; afterUpload?: true };
 
 export interface Totals {
   images: number;
@@ -22,7 +23,10 @@ export interface Totals {
   bytes_before: number;
   bytes_after: number;
   bytes_saved: number;
-  /** Images uploaded, or in a dry run that would be: one per result. */
+  /**
+   * Images uploaded, or in a dry run that would be: one per result, and one per image
+   * that failed after its compressed result arrived. A timed-out image isn't counted.
+   */
   uploaded: number;
   estimated_compressions: number;
   compressions_this_month: number | null;
@@ -145,6 +149,10 @@ export class Job {
       this.counts.skipped++;
     } else {
       this.counts.failed++;
+      if (entry.afterUpload) {
+        this.uploads++;
+        this.bytes.estimated += this.costPerImage;
+      }
     }
     this.notify();
   }
