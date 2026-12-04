@@ -165,6 +165,57 @@ test("wait returns at the deadline while the job carries on", async () => {
   nth(started, 0).done.resolve();
 });
 
+test("progress is sent at most once per interval; the last count always goes out", async () => {
+  const { jobs, clock, started } = harness({ ...DEFAULT_LIMITS, progressIntervalMs: 60_000 });
+  const job = jobs.submit("a", false);
+  await tick();
+  job.setImageCount(5000);
+  const progress: number[] = [];
+  const waiting = jobs.wait(job, clock.t + 600_000, undefined, (d) => progress.push(d));
+  for (let i = 0; i < 5000; i++) job.add(result());
+  // The first at once; the rest wait for the interval.
+  expect(progress).toEqual([1]);
+  nth(started, 0).done.resolve();
+  await waiting;
+  // The job ended: the last count is sent before the wait returns.
+  expect(progress).toEqual([1, 5000]);
+});
+
+test("within a burst, the latest count goes out when the interval has passed", async () => {
+  const { jobs, clock, started } = harness({ ...DEFAULT_LIMITS, progressIntervalMs: 40 });
+  const job = jobs.submit("a", false);
+  await tick();
+  const progress: number[] = [];
+  const waiting = jobs.wait(job, clock.t + 600_000, undefined, (d) => progress.push(d));
+  job.add(result());
+  job.add(result());
+  job.add(result());
+  expect(progress).toEqual([1]);
+  await Bun.sleep(100);
+  expect(progress).toEqual([1, 3]);
+  // Quiet for longer than the interval: the next goes out at once.
+  job.add(result());
+  expect(progress).toEqual([1, 3, 4]);
+  nth(started, 0).done.resolve();
+  await waiting;
+  expect(progress).toEqual([1, 3, 4]);
+});
+
+test("a wait its caller gave up on sends no last count", async () => {
+  const { jobs, clock, started } = harness({ ...DEFAULT_LIMITS, progressIntervalMs: 60_000 });
+  const job = jobs.submit("a", false);
+  await tick();
+  const ac = new AbortController();
+  const progress: number[] = [];
+  const waiting = jobs.wait(job, clock.t + 600_000, ac.signal, (d) => progress.push(d));
+  job.add(result());
+  job.add(result());
+  ac.abort();
+  await waiting;
+  expect(progress).toEqual([1]);
+  nth(started, 0).done.resolve();
+});
+
 /** Runs `body` while counting clearTimeout calls and the signal's removeEventListener calls. */
 async function watchCleanup(
   signal: AbortSignal,

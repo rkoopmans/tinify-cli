@@ -50,12 +50,15 @@ export interface JobLimits {
   maxQueued: number;
   keepFinishedMs: number;
   reportCap: number;
+  /** The least time between two progress reports to a waiting call, in ms. */
+  progressIntervalMs: number;
 }
 export const DEFAULT_LIMITS: JobLimits = {
   maxJobs: 20,
   maxQueued: 10,
   keepFinishedMs: 3_600_000,
   reportCap: 100,
+  progressIntervalMs: 250,
 };
 
 const MAX_WARNINGS = 20;
@@ -274,6 +277,12 @@ export class Jobs<P> {
     return job;
   }
 
+  /**
+   * Waits until `job` ends, `deadline` passes or `signal` aborts. Meanwhile `onProgress`
+   * hears of new entries, at most once per `progressIntervalMs`: a dry run of thousands of
+   * images would flood the client. The latest count still goes out, once the interval
+   * has passed or as the wait ends, unless `signal` aborted it.
+   */
   wait(
     job: Job,
     deadline: number,
@@ -283,18 +292,31 @@ export class Jobs<P> {
     if (job.ended() || signal?.aborted || this.now() >= deadline) return Promise.resolve();
     return new Promise<void>((resolve) => {
       let seen = job.entryCount;
+      // Set while the interval after a report runs; `unsent` when a count waits for it.
+      let cooling: ReturnType<typeof setTimeout> | undefined;
+      let unsent = false;
+      const send = () => {
+        unsent = false;
+        onProgress?.(seen, job.imageCount);
+        cooling = setTimeout(() => {
+          cooling = undefined;
+          if (unsent) send();
+        }, this.limits.progressIntervalMs);
+      };
       const finish = () => {
         clearTimeout(timer);
+        clearTimeout(cooling);
         off();
         signal?.removeEventListener("abort", finish);
+        if (unsent && !signal?.aborted) onProgress?.(seen, job.imageCount);
         resolve();
       };
       const off = job.onChange(() => {
         if (job.ended()) return finish();
-        if (job.entryCount !== seen) {
-          seen = job.entryCount;
-          onProgress?.(seen, job.imageCount);
-        }
+        if (onProgress === undefined || job.entryCount === seen) return;
+        seen = job.entryCount;
+        if (cooling === undefined) send();
+        else unsent = true;
       });
       const timer = setTimeout(finish, Math.max(0, deadline - this.now()));
       signal?.addEventListener("abort", finish, { once: true });
