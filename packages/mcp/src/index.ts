@@ -56,4 +56,31 @@ const account = () =>
   });
 
 const server = createServer({ jobs, account, waitMs, version: pkg.version });
-await server.connect(new StdioServerTransport());
+const transport = new StdioServerTransport();
+
+// Ends the server once, at the first of these: the app closing the server's input (the
+// SDK's transport doesn't report that), the connection breaking, or a signal to stop.
+// Then no new upload or write starts, writes under way finish, and uploads still in
+// flight are abandoned. The SDK's client terminates a server 2 seconds after closing its
+// input, so the jobs get 1.5. A line the transport can't parse, which it reports through
+// onerror, isn't a broken connection: the SDK skips it and the server carries on.
+let stopping = false;
+function shutdown(): void {
+  if (stopping) return;
+  stopping = true;
+  jobs
+    .shutdown(1500)
+    .catch((err: unknown) => console.error(err))
+    .finally(() => process.exit(0));
+}
+process.stdin.on("end", shutdown);
+process.stdin.on("close", shutdown);
+process.stdin.on("error", shutdown);
+// Writing to an app that has gone fails (EPIPE); unheard, that error would end the
+// process at once, in the middle of a write.
+process.stdout.on("error", shutdown);
+// oxlint-disable-next-line unicorn/prefer-add-event-listener -- the SDK's only hook; connect() keeps it and adds its own
+transport.onclose = shutdown;
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, shutdown);
+
+await server.connect(transport);
