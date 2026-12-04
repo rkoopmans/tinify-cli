@@ -7,7 +7,7 @@ import { loadRecord } from "@tinify/core/record";
 import tinify from "tinify";
 
 import pkg from "../package.json";
-import { checkAccount } from "./account";
+import { checkAccount, payingState } from "./account";
 import type { CompressParams } from "./args";
 import { DEFAULT_LIMITS, Jobs, SHUTDOWN_GRACE_MS } from "./jobs";
 import { compressJobRunner } from "./run-job";
@@ -29,6 +29,11 @@ if (process.argv.includes("--version")) {
 }
 
 const { waitMs, imageTimeoutMs } = settings();
+const tinifyRequests = {
+  fetch,
+  endpoint: process.env.TINIFY_API_ENDPOINT || "https://api.tinify.com",
+  userAgent: `TinifyMCP/${pkg.version}`,
+};
 const jobs = new Jobs<CompressParams>(
   compressJobRunner({
     getApiKey: () => getApiKey(),
@@ -42,16 +47,11 @@ const jobs = new Jobs<CompressParams>(
     },
     imageTimeoutMs,
     compressionCount: () => tinify.compressionCount ?? undefined,
+    payingState: () => payingState({ ...tinifyRequests, timeoutMs: 10_000 }, tinify.key),
   }),
   DEFAULT_LIMITS,
 );
-const account = () =>
-  checkAccount({
-    fetch,
-    endpoint: process.env.TINIFY_API_ENDPOINT || "https://api.tinify.com",
-    userAgent: `TinifyMCP/${pkg.version}`,
-    findKey: () => findApiKey(),
-  });
+const account = () => checkAccount({ ...tinifyRequests, findKey: () => findApiKey() });
 
 const server = createServer({ jobs, account, waitMs, version: pkg.version });
 const transport = new StdioServerTransport();

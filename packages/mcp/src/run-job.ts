@@ -2,6 +2,7 @@ import type { compressFiles } from "@tinify/core/compress";
 import type { PrepareDeps } from "@tinify/core/run";
 import { prepareRun } from "@tinify/core/run";
 
+import type { PayingState } from "./account";
 import type { CompressParams } from "./args";
 import { fromCoreError, ToolError } from "./errors";
 import type { Job, JobRunner } from "./jobs";
@@ -12,6 +13,8 @@ export interface RunJobDeps extends PrepareDeps {
   imageTimeoutMs: number;
   /** tinify.compressionCount after the job; undefined when unknown. */
   compressionCount: () => number | undefined;
+  /** Whether the client's key's account pays, asked after a 429; undefined when unknown. */
+  payingState?: () => Promise<PayingState | undefined>;
   /** How long Tinify has to answer the key check, in ms. Default 60 seconds. */
   keyCheckTimeoutMs?: number;
 }
@@ -131,7 +134,12 @@ export function compressJobRunner(deps: RunJobDeps): JobRunner<CompressParams> {
         recompress: params.recompress,
         record: prepared.record,
         inputFailures: prepared.failures,
-        ui: jobUI(job, prepared.outside.length, params.dry_run ? undefined : deps.compressionCount),
+        ui: jobUI(
+          job,
+          prepared.outside.length,
+          params.dry_run ? undefined : deps.compressionCount,
+          deps.payingState,
+        ),
         signal: job.shutdownSignal,
         gracefulStop: job.stopSignal,
         neverWriteInput: params.tool === "tinify_compress",

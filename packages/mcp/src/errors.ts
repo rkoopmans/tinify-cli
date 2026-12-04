@@ -11,6 +11,7 @@ export type ToolErrorCode =
   | "key-rejected"
   | "key-check-failed"
   | "monthly-limit"
+  | "rate-limited"
   | "unknown-job"
   | "queue-full"
   | "internal";

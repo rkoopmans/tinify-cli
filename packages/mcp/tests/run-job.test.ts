@@ -234,6 +234,34 @@ test("monthly limit on the first upload: error monthly-limit, the rest not proce
   expect(report.totals.failed).toBe(4);
 });
 
+test("a paying account's 429 is the rate limit: error rate-limited", async () => {
+  tinifyMock.result.toBuffer.mockImplementation(() =>
+    Promise.reject(new tinifyMock.default.AccountError("too fast", 429)),
+  );
+  const paths = ["a.png", "b.png"].map((n) => image(n));
+  const report = await run(
+    "tinify_compress_in_place",
+    { paths },
+    { payingState: async () => "paying" },
+  );
+  expect(report.status).toBe("failed");
+  expect(report.error?.code).toBe("rate-limited");
+  expect(report.error?.message).toContain("Run it again in a moment.");
+  expect(report.totals.failed).toBe(2);
+});
+
+test("a free account's 429 is the monthly limit", async () => {
+  tinifyMock.result.toBuffer.mockImplementation(() =>
+    Promise.reject(new tinifyMock.default.AccountError("limit", 429)),
+  );
+  const report = await run(
+    "tinify_compress_in_place",
+    { paths: [image("a.png")] },
+    { payingState: async () => "free" },
+  );
+  expect(report.error?.code).toBe("monthly-limit");
+});
+
 test("the monthly-limit report, made as the wait ends, has this month's compressions", async () => {
   tinifyMock.result.toBuffer.mockImplementation(() =>
     Promise.reject(new tinifyMock.default.AccountError("limit", 429)),

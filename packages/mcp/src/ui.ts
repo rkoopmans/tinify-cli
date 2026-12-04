@@ -1,20 +1,23 @@
 import { failedAfterUpload, type UI } from "@tinify/core/compress";
 import tinify from "tinify";
 
+import type { PayingState } from "./account";
 import { failureMessage, ToolError } from "./errors";
 import type { Job } from "./jobs";
 
 /**
  * Feeds core's progress into a job. `compressionsThisMonth` is the client's count, for a
  * job that ends at the monthly limit: unknown in a dry run, which makes no request.
+ * `payingState` tells, after a 429, whether that was the monthly limit or the rate limit.
  */
 export function jobUI(
   job: Job,
   extraImages = 0,
   compressionsThisMonth?: () => number | undefined,
+  payingState?: () => Promise<PayingState | undefined>,
 ): UI {
   const failed = new Set<string>();
-  let limitReached = false;
+  let tooManyRequests = false;
   return {
     start: (fileCount) => job.setImageCount(fileCount + extraImages),
     onFileComplete: (result) => job.add({ kind: "result", result }),
@@ -27,7 +30,7 @@ export function jobUI(
         // Uploaded and compressed, then refused: it used credits all the same.
         ...(failedAfterUpload(error) ? { afterUpload: true as const } : {}),
       });
-      if (error instanceof tinify.AccountError && error.status === 429) limitReached = true;
+      if (error instanceof tinify.AccountError && error.status === 429) tooManyRequests = true;
     },
     async finish(summary) {
       // Core adds "not processed" failures to the summary without reporting them one by one.
@@ -39,13 +42,21 @@ export function jobUI(
       if (summary.stopped) job.setStopped(summary.stopped);
       // Failing ends the job, and the report made then is the call's, so it comes last:
       // the report lists every image, and this month's compressions.
-      if (limitReached) {
+      if (tooManyRequests) {
         if (compressionsThisMonth) job.compressionsThisMonth = compressionsThisMonth() ?? null;
+        // A paying account has no monthly limit, so its 429 is the rate limit. When
+        // Tinify doesn't say, it's taken for the monthly limit, the common case.
+        const paying = (await payingState?.()) === "paying";
         job.fail(
-          new ToolError(
-            "monthly-limit",
-            "the API key's monthly compression limit is reached. Raise it at https://tinypng.com/dashboard/api, or wait for the next month.",
-          ),
+          paying
+            ? new ToolError(
+                "rate-limited",
+                "Tinify got too many requests from this API key at once, so the job stopped. Run it again in a moment.",
+              )
+            : new ToolError(
+                "monthly-limit",
+                "the API key's monthly compression limit is reached. Raise it at https://tinypng.com/dashboard/api, or wait for the next month.",
+              ),
         );
       }
     },

@@ -101,8 +101,21 @@ test("401: key_works false, says where to get a key", async () => {
   expect(JSON.stringify(result)).not.toContain(KEY);
 });
 
-test("429: works, limit reached", async () => {
-  const result = await checkAccount(deps(() => reply(429, "500")));
+/** /shrink answers 429; /keys/<key> answers with the account's paying state, or `keys`. */
+const tooMany = (keys: (url: string) => Response) =>
+  deps((url) => (url.endsWith("/shrink") ? reply(429, "500") : keys(url)));
+const state = (paying: string) =>
+  new Response("{}", { status: 200, headers: { "Paying-State": paying } });
+
+test("429 for a free account: works, limit reached", async () => {
+  const asked: string[] = [];
+  const result = await checkAccount(
+    tooMany((url) => {
+      asked.push(url);
+      return state("free");
+    }),
+  );
+  expect(asked).toEqual([`https://api.example.test/keys/${KEY}`]);
   expect(result.isError).toBeFalsy();
   expect(result.structuredContent).toMatchObject({
     key_works: true,
@@ -112,6 +125,34 @@ test("429: works, limit reached", async () => {
   expect((result.structuredContent as { message: string }).message).toContain(
     "https://tinypng.com/dashboard/api",
   );
+});
+
+test("429 for a paying account: the rate limit, not the monthly limit", async () => {
+  const result = await checkAccount(tooMany(() => state("paying")));
+  expect(result.isError).toBeFalsy();
+  expect(result.structuredContent).toMatchObject({
+    key_works: true,
+    monthly_limit_reached: false,
+    compressions_this_month: 500,
+  });
+  const { message } = result.structuredContent as { message: string };
+  expect(message).toContain("too many requests");
+  expect(message).toContain("Try again in a moment.");
+  expect(message).not.toContain("monthly limit");
+});
+
+test.each([
+  ["Tinify doesn't answer the keys request", () => reply(503)],
+  ["the paying state is missing", () => reply(200)],
+  [
+    "the request fails",
+    () => {
+      throw new Error("getaddrinfo ENOTFOUND");
+    },
+  ],
+])("429, and %s: taken for the monthly limit", async (_, keys) => {
+  const result = await checkAccount(tooMany(keys));
+  expect(result.structuredContent).toMatchObject({ key_works: true, monthly_limit_reached: true });
 });
 
 test("another status: couldn't check, with the status", async () => {

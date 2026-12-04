@@ -14,17 +14,51 @@ export interface AccountReport {
   message: string;
 }
 
-export interface AccountDeps {
+export interface TinifyRequestDeps {
   fetch: typeof fetch;
   /** TINIFY_API_ENDPOINT or https://api.tinify.com */
   endpoint: string;
   /** TinifyMCP/<version> */
   userAgent: string;
-  findKey: () => Promise<{ key: string; source: KeySource }>;
   /** Deadline for the request; default 30 seconds. */
   timeoutMs?: number;
+}
+
+export interface AccountDeps extends TinifyRequestDeps {
+  findKey: () => Promise<{ key: string; source: KeySource }>;
   /** The config file `findKey` reads, named in full in the text. Default: core's. */
   configFile?: string;
+}
+
+/** Tinify counts an account that is behind on payment as free. */
+export type PayingState = "free" | "paying";
+
+/**
+ * Asks Tinify whether the key's account pays, with `GET /keys/<key>`, which spends no
+ * credit and isn't rate limited. Undefined when Tinify doesn't say. This tells what a
+ * 429 means: a free account has used this month's compressions, while a paying
+ * account, which has no monthly limit, sent requests too quickly.
+ */
+export async function payingState(
+  deps: TinifyRequestDeps,
+  key: string,
+): Promise<PayingState | undefined> {
+  const deadline = new AbortController();
+  const timer = setTimeout(() => deadline.abort(), deps.timeoutMs ?? 30_000);
+  try {
+    const response = await deps.fetch(
+      `${deps.endpoint.replace(/\/$/, "")}/keys/${encodeURIComponent(key)}`,
+      { headers: { "user-agent": deps.userAgent }, signal: deadline.signal },
+    );
+    const state = response.ok ? response.headers.get("paying-state") : null;
+    // The answer is in the headers; the body is empty.
+    response.body?.cancel().catch(() => {});
+    return state === "free" || state === "paying" ? state : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 const KEY_SOURCES: Record<KeySource, AccountReport["key_source"]> = {
@@ -117,6 +151,14 @@ export async function checkAccount(deps: AccountDeps): Promise<CallToolResult> {
     });
   }
   if (status === 429) {
+    if ((await payingState(deps, key)) === "paying") {
+      return answer({
+        key_works: true,
+        compressions_this_month: compressions,
+        monthly_limit_reached: false,
+        message: `The key works, but Tinify got too many requests from it just now.${used} Try again in a moment.`,
+      });
+    }
     return answer({
       key_works: true,
       compressions_this_month: compressions,
