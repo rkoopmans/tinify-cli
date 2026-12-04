@@ -3,7 +3,7 @@
  * stdio, as an AI app starts it, on Linux, macOS and Windows, for the e2e tests. The
  * fake Tinify API, test images and trees are the CLI's (packages/cli/tests/e2e).
  */
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -26,32 +26,84 @@ const INSTALL_DIR = join(ROOT, "dist", "e2e npm");
  */
 const MINIMUM_RELEASE_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 
-let built: string | Error | undefined;
+/** The two builds the e2e tests run against. */
+export type Build = "npm" | "mcpb";
+
+const builds = new Map<Build, string | Error>();
 
 /**
- * Runs `make npm` in packages/mcp (into its git-ignored dist/), then installs the packed
- * tarball into `dist/e2e npm`, as `npm install -g @tinify/mcp` would, and returns the
- * installed `dist/tinify-mcp.mjs`. Once per test process; an error is kept and thrown
- * again. Needs make, node and npm, and the npm registry for the package's dependencies.
+ * The server's entry for `build`, made once per test process; an error is kept and thrown
+ * again. Needs make, node and bun; the npm build also npm and the npm registry, for the
+ * package's dependencies.
+ *
+ * - "npm": runs `make npm` in packages/mcp (into its git-ignored dist/), then installs
+ *   the packed tarball into `dist/e2e npm`, as `npm install -g @tinify/mcp` would, and
+ *   returns the installed `dist/tinify-mcp.mjs`.
+ * - "mcpb": runs `make mcpb` and returns `dist/mcpb/server/index.mjs`, the one file with
+ *   every dependency inside that the Claude desktop extension runs.
  */
-export function builtServer(): string {
-  if (built instanceof Error) throw built;
-  if (built) return built;
-  try {
-    built = build();
-    return built;
-  } catch (err) {
-    built = err instanceof Error ? err : new Error(String(err));
-    throw built;
+export function builtServer(build: Build = "npm"): string {
+  let result = builds.get(build);
+  if (!result) {
+    try {
+      result = build === "npm" ? buildNpm() : buildMcpb();
+    } catch (err) {
+      result = err instanceof Error ? err : new Error(String(err));
+    }
+    builds.set(build, result);
   }
+  if (result instanceof Error) throw result;
+  return result;
 }
 
-function build(): string {
-  const make = Bun.which("make");
-  const npm = Bun.which("npm");
-  if (!make || !npm || !Bun.which("node")) {
-    throw new Error("the e2e tests need make, node and npm on PATH");
+/** The packed Claude desktop extension, `dist/tinify-mcp-<version>.mcpb`, built if need be. */
+export function builtMcpb(): string {
+  builtServer("mcpb");
+  return join(ROOT, "dist", `tinify-mcp-${pkg.version}.mcpb`);
+}
+
+/**
+ * The names of the entries in a zip file, from its central directory (the list at its end),
+ * so the tests need no unzip tool.
+ */
+export function zipEntries(file: string): string[] {
+  const zip = readFileSync(file);
+  let end = zip.length - 22;
+  while (end >= 0 && zip.readUInt32LE(end) !== 0x06054b50) end--;
+  if (end < 0) throw new Error(`${file} is not a zip file`);
+  const count = zip.readUInt16LE(end + 10);
+  let at = zip.readUInt32LE(end + 16);
+  const names: string[] = [];
+  for (let i = 0; i < count; i++) {
+    if (zip.readUInt32LE(at) !== 0x02014b50) throw new Error(`${file}: a bad central directory`);
+    const nameLength = zip.readUInt16LE(at + 28);
+    const extraLength = zip.readUInt16LE(at + 30);
+    const commentLength = zip.readUInt16LE(at + 32);
+    names.push(zip.toString("utf8", at + 46, at + 46 + nameLength));
+    at += 46 + nameLength + extraLength + commentLength;
   }
+  return names;
+}
+
+function requireTools(...names: string[]): string {
+  const paths = names.map((name) => Bun.which(name));
+  if (paths.some((path) => !path)) {
+    throw new Error(`the e2e tests need ${names.join(", ")} on PATH`);
+  }
+  return paths[0] as string;
+}
+
+function buildMcpb(): string {
+  const make = requireTools("make", "node", "bun");
+  exec(make, ["mcpb"], ROOT);
+  const entry = join(ROOT, "dist", "mcpb", "server", "index.mjs");
+  if (!existsSync(entry)) throw new Error(`make mcpb left no ${entry}`);
+  return entry;
+}
+
+function buildNpm(): string {
+  const make = requireTools("make", "node", "bun");
+  const npm = requireTools("npm");
   exec(make, ["npm"], ROOT);
   rmSync(INSTALL_DIR, { recursive: true, force: true });
   mkdirSync(INSTALL_DIR, { recursive: true });
