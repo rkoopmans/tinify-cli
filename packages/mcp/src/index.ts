@@ -15,7 +15,7 @@ import type { CompressParams } from "./args";
 import { DEFAULT_LIMITS, Jobs } from "./jobs";
 import { compressJobRunner } from "./run-job";
 import { createServer } from "./server";
-import { settings } from "./settings";
+import { dropUnfilledKey, settings } from "./settings";
 import { useStderrConsole } from "./stderr-console";
 
 // Imported modules are evaluated first (imports are hoisted); everything after this
@@ -23,6 +23,8 @@ import { useStderrConsole } from "./stderr-console";
 useStderrConsole();
 // Messages name files in full, whatever folder the host started this server in.
 showFullPaths();
+// Before anything reads the key: an unfilled `${user_config.api_key}` is no key.
+dropUnfilledKey();
 
 if (process.argv.includes("--version")) {
   process.stdout.write(`${pkg.version}\n`);

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 
-import { settings } from "../src/settings";
+import { dropUnfilledKey, settings } from "../src/settings";
 
 let warnings: string[];
 let spy: ReturnType<typeof spyOn>;
@@ -54,4 +54,16 @@ test("the upper bound is the largest setTimeout delay: 2147483 s is accepted, 21
 test("a bad image timeout names its own variable", () => {
   settings({ TINIFY_MCP_IMAGE_TIMEOUT_SECONDS: "soon" });
   expect(warnings[0]).toContain("TINIFY_MCP_IMAGE_TIMEOUT_SECONDS");
+});
+
+test("a key that is an unfilled ${...} placeholder counts as unset", () => {
+  const env: NodeJS.ProcessEnv = { TINIFY_API_KEY: "${user_config.api_key}", OTHER: "x" };
+  dropUnfilledKey(env);
+  expect(env).toEqual({ OTHER: "x" });
+});
+
+test.each(["", "abc123", "a${b}"])("the key %p is left as it is", (key) => {
+  const env: NodeJS.ProcessEnv = { TINIFY_API_KEY: key };
+  dropUnfilledKey(env);
+  expect(env).toEqual({ TINIFY_API_KEY: key });
 });

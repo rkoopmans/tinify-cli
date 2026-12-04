@@ -26,3 +26,14 @@ export function settings(env: NodeJS.ProcessEnv = process.env): Settings {
     imageTimeoutMs: seconds(env, "TINIFY_MCP_IMAGE_TIMEOUT_SECONDS", 600),
   };
 }
+
+/**
+ * Treats a TINIFY_API_KEY that starts with `${` as unset, deleting it from `env`: it is a
+ * placeholder no one filled in, not a key. Claude desktop's extension passes
+ * `${user_config.api_key}` as it is when the key setting has no value, as mcpb's own
+ * reference code does. manifest.json gives the setting an empty default against that;
+ * this covers hosts that ignore it. Then the CLI's saved key is used, or no-key reported.
+ */
+export function dropUnfilledKey(env: NodeJS.ProcessEnv = process.env): void {
+  if (env.TINIFY_API_KEY?.startsWith("${")) delete env.TINIFY_API_KEY;
+}

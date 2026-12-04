@@ -511,6 +511,14 @@ describe.each(["npm", "mcpb"] as const satisfies Build[])("the %s build", (build
       key_source: "~/.config/tinify/config.json",
     });
     expect(api.requests.at(-1)).toMatchObject({ path: "/shrink", bodySize: 0, key: REJECTED_KEY });
+
+    // As a desktop extension host passes a key setting it couldn't fill: that is no key.
+    const unfilled = await s.connect({ TINIFY_API_KEY: "${user_config.api_key}" });
+    const fromConfig = await call(unfilled.client, "tinify_account");
+    expect(fromConfig.structuredContent as unknown as AccountReport).toMatchObject({
+      key_source: "~/.config/tinify/config.json",
+    });
+    expect(api.requests.at(-1)).toMatchObject({ key: REJECTED_KEY });
   });
 
   test("the user agent is TinifyMCP/<version>", async () => {

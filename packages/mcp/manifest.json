@@ -57,7 +57,8 @@
       "title": "Tinify API key",
       "description": "Your Tinify API key, from https://tinypng.com/developers. Optional if you saved one with the Tinify CLI (`tinify config --key=...`).",
       "sensitive": true,
-      "required": false
+      "required": false,
+      "default": ""
     }
   },
   "compatibility": {
