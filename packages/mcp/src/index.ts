@@ -1,11 +1,8 @@
-import { join } from "node:path";
-
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { compressFiles } from "@tinify/core/compress";
-import { configDir, findApiKey, getApiKey } from "@tinify/core/config";
+import { findApiKey, getApiKey } from "@tinify/core/config";
 import { resolveFiles, showFullPaths } from "@tinify/core/files";
 import { validateKey } from "@tinify/core/key";
-import { lockFiles } from "@tinify/core/lock";
 import { loadRecord } from "@tinify/core/record";
 import tinify from "tinify";
 
@@ -43,7 +40,6 @@ const jobs = new Jobs<CompressParams>(
       tinify.appIdentifier = `TinifyMCP/${pkg.version}`;
       tinify.key = key;
     },
-    lock: lockFiles(join(configDir(), "locks")),
     imageTimeoutMs,
     compressionCount: () => tinify.compressionCount ?? undefined,
   }),

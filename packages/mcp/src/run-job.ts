@@ -1,4 +1,4 @@
-import type { compressFiles, SafeWrites } from "@tinify/core/compress";
+import type { compressFiles } from "@tinify/core/compress";
 import type { PrepareDeps } from "@tinify/core/run";
 import { prepareRun } from "@tinify/core/run";
 
@@ -9,7 +9,6 @@ import { jobUI } from "./ui";
 
 export interface RunJobDeps extends PrepareDeps {
   compressFiles: typeof compressFiles;
-  lock: SafeWrites["lock"];
   imageTimeoutMs: number;
   /** tinify.compressionCount after the job; undefined when unknown. */
   compressionCount: () => number | undefined;
@@ -137,7 +136,7 @@ export function compressJobRunner(deps: RunJobDeps): JobRunner<CompressParams> {
         gracefulStop: job.stopSignal,
         neverWriteInput: params.tool === "tinify_compress",
         imageTimeoutMs: deps.imageTimeoutMs,
-        safeWrites: { lock: deps.lock },
+        checkUnchanged: true,
       });
       // A dry run makes no request, so the client's count would be an earlier job's.
       if (!params.dry_run) job.compressionsThisMonth = deps.compressionCount() ?? null;
