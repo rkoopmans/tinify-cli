@@ -33,6 +33,7 @@ mock.module("tinify", () => tinifyMock);
 
 import { type CompressOptions, compressFiles } from "../src/compress";
 import { CliError } from "../src/errors";
+import { resolveFiles } from "../src/files";
 import { lockFiles } from "../src/lock";
 import { parseOutputTarget } from "../src/output";
 import { loadRecord, sha256 } from "../src/record";
@@ -2226,6 +2227,8 @@ const failingRelease = async () => () => Promise.reject(new Error("EBUSY"));
 
 describe("safeWrites", () => {
   const CHANGED = "changed while compressing, so it wasn't replaced; its result was dropped";
+  const CHANGED_SINCE_FOUND =
+    "changed since it was found: it now leads to another file, so it wasn't uploaded";
   const compressedBytes = new Uint8Array(1000).fill(9);
   let locks: string;
 
@@ -2296,6 +2299,41 @@ describe("safeWrites", () => {
       expect(readFileSync(second.filePath)).toEqual(Buffer.alloc(5000, 7));
     },
   );
+
+  test.skipIf(IS_WINDOWS)(
+    "a walked symlink retargeted between the walk and the upload is refused, with no upload",
+    async () => {
+      const folder = join(dir, "in");
+      // Hidden, so the walk finds the image only through the link.
+      const target = image("in/.a.png");
+      const outside = image("outside/b.png", 8);
+      const link = join(folder, "link.png");
+      symlinkSync(target.filePath, link);
+      const found = await resolveFiles([folder], () => {}, { confineSymlinks: true });
+      expect(found.files.map((f) => f.filePath)).toEqual([link]);
+      // Retargeted while the job waits in the queue, or while earlier images upload.
+      fsRm(link);
+      symlinkSync(outside.filePath, link);
+      const summary = await compressFiles(found.files, safeOpts());
+      expect(summary.failures).toEqual([{ path: link, message: CHANGED_SINCE_FOUND }]);
+      expect(t.default.fromBuffer).not.toHaveBeenCalled();
+      expect(t.default.fromFile).not.toHaveBeenCalled();
+      expect(readFileSync(outside.filePath)).toEqual(Buffer.alloc(5000, 8));
+      expect(readFileSync(target.filePath)).toEqual(Buffer.alloc(5000, 7));
+    },
+  );
+
+  test("files found with confineSymlinks are compressed as usual", async () => {
+    const folder = join(dir, "in");
+    const a = image("in/a.png");
+    const b = image("in/sub/b.png");
+    const found = await resolveFiles([folder], () => {}, { confineSymlinks: true });
+    const summary = await compressFiles(found.files, safeOpts());
+    expect(summary.failures).toEqual([]);
+    expect(summary.results).toHaveLength(2);
+    expect(readFileSync(a.filePath)).toEqual(Buffer.from(compressedBytes));
+    expect(readFileSync(b.filePath)).toEqual(Buffer.from(compressedBytes));
+  });
 
   test("two runs replacing the same original at once: one writes, the other finds it changed", async () => {
     const photo = image("photo.png");

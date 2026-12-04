@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
-import { chmodSync, mkdirSync, symlinkSync } from "node:fs";
+import { chmodSync, mkdirSync, realpathSync, symlinkSync } from "node:fs";
 import * as fsp from "node:fs/promises";
 import { basename, dirname, join, sep } from "node:path";
 
@@ -530,6 +530,27 @@ describe("resolveFiles", () => {
         const named = await resolveFiles([join(dir, "named.png")], warn, { confineSymlinks: true });
         expect(named.files.map((f) => basename(f.filePath))).toEqual(["named.png"]);
         expect(named.outside).toEqual([]);
+      },
+    );
+
+    test.skipIf(IS_WINDOWS)(
+      "each file carries where it really was when found; without the option, none does",
+      async () => {
+        touchFile(dir, "in/a.png");
+        const target = touchFile(dir, "in/sub/.t.png");
+        symlinkSync(target, join(dir, "in", "link.png"), "file");
+        const named = touchFile(dir, "named.png");
+
+        const found = await resolveFiles([join(dir, "in"), named], warn, {
+          confineSymlinks: true,
+        });
+        expect(found.files.map((f) => [basename(f.filePath), f.realPath]).toSorted()).toEqual([
+          ["a.png", realpathSync(join(dir, "in", "a.png"))],
+          ["link.png", realpathSync(target)],
+          ["named.png", realpathSync(named)],
+        ]);
+        const plain = await resolveFiles([join(dir, "in"), named], warn);
+        expect(plain.files.every((f) => !("realPath" in f))).toBe(true);
       },
     );
 

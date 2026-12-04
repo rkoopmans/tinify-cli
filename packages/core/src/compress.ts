@@ -6,6 +6,7 @@ import tinify from "tinify";
 
 import { formatBytes } from "./bytes";
 import {
+  ChangedSinceFoundError,
   ChangedWhileCompressingError,
   CliError,
   ImageTimeoutError,
@@ -87,8 +88,9 @@ export interface CompressOptions {
    * For callers other processes may write alongside. Each image is uploaded from the
    * bytes read once beforehand, not from a second read of the path. An original is
    * replaced only if, under `lock`, it is still those bytes at the same real path, or
-   * ChangedWhileCompressingError. New files are written whole, so a failed write leaves
-   * no file. Without it, none of this is done.
+   * ChangedWhileCompressingError. A file with a `realPath` is uploaded only if its path
+   * still leads there, or ChangedSinceFoundError. New files are written whole, so a failed
+   * write leaves no file. Without it, none of this is done.
    */
   safeWrites?: SafeWrites;
 }
@@ -367,7 +369,12 @@ function isFileSpecific(err: Error): boolean {
     err instanceof OutputIsItselfError
   )
     return true;
-  if (err instanceof ImageTimeoutError || err instanceof ChangedWhileCompressingError) return true;
+  if (
+    err instanceof ImageTimeoutError ||
+    err instanceof ChangedWhileCompressingError ||
+    err instanceof ChangedSinceFoundError
+  )
+    return true;
   if (err instanceof tinify.Error) {
     // 413: too large; 415: not a supported image.
     return err instanceof tinify.ClientError && (err.status === 413 || err.status === 415);
@@ -536,11 +543,15 @@ async function compressFile(
   // Where the original really is, as of the bytes uploaded: what the lock is keyed by.
   let realBefore = filePath;
   if (safeWrites) {
-    // The upload and the record's hash use the one read, so the check before replacing
-    // the original compares against exactly what was compressed.
-    original ??= await readFile(filePath);
-    hash ??= sha256(original);
     realBefore = await realPath(filePath);
+    // A file found with confineSymlinks must still be the one found: a symlink retargeted
+    // since may lead outside the named paths. Refused before the upload, so no credit.
+    if (file.realPath !== undefined && realBefore !== file.realPath)
+      throw new ChangedSinceFoundError();
+    // The upload and the record's hash use the one read, of the path just checked, so the
+    // check before replacing the original compares against exactly what was compressed.
+    original ??= await readFile(realBefore);
+    hash ??= sha256(original);
     source = tinify.fromBuffer(original);
   } else source = tinify.fromFile(filePath);
 
