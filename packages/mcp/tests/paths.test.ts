@@ -42,6 +42,7 @@ test("Windows rules, on any platform: a drive letter or UNC root is full", () =>
   expect(w("~\\x")).toBe("C:\\Users\\u\\x");
   expect(w("~/x")).toBe("C:\\Users\\u\\x");
   expect(w("\\\\server\\share\\a.png")).toBe("\\\\server\\share\\a.png");
+  expect(w("//server/share/a.png")).toBe("\\\\server\\share\\a.png");
 });
 
 test.each(["photos\\a.png", "\\photos", "/photos", "/c/Users/u", "C:photos", "\\\\server"])(
