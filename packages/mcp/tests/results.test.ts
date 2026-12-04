@@ -86,3 +86,38 @@ test("the would-replace-input text covers both causes", () => {
   expect(text).toContain("same name and format");
   expect(text).toContain("output_dir that leads back to it");
 });
+
+test("after a stop, the images never processed are counted apart, not listed as failures", () => {
+  const stopped = report({
+    status: "stopped",
+    stopped: { reason: "stopped", notProcessed: 3 },
+    failures: [
+      { n: 1, path: "/bad.png", message: "Tinify can't read it" },
+      { n: 3, path: "/c.png", message: "not processed: stopped" },
+      { n: 4, path: "/d.png", message: "not processed: stopped" },
+      { n: 5, path: "/e.png", message: "not processed: stopped" },
+    ],
+    totals: { ...totals, images: 5, compressed: 1, failed: 4 },
+  });
+  const text = summaryText(stopped);
+  expect(text).toContain(
+    "5 images: 1 compressed, 0 unchanged, 0 skipped, 1 failed, 3 not processed.",
+  );
+  expect(text).toContain("Failures:\n- /bad.png: Tinify can't read it");
+  for (const path of ["/c.png", "/d.png", "/e.png"]) expect(text).not.toContain(path);
+  // The structured report keeps every entry.
+  expect((toolResult(stopped).structuredContent as unknown as JobReport).failures).toHaveLength(4);
+});
+
+test("with no failure but the images never processed, there is no Failures list", () => {
+  const text = summaryText(
+    report({
+      status: "stopped",
+      stopped: { reason: "stopped", notProcessed: 1 },
+      failures: [{ n: 1, path: "/c.png", message: "not processed: stopped" }],
+      totals: { ...totals, images: 1, failed: 1 },
+    }),
+  );
+  expect(text).toContain("0 failed, 1 not processed.");
+  expect(text).not.toContain("Failures:");
+});

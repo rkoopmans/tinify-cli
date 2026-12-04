@@ -9,6 +9,9 @@ const MAX_FAILURES = 20;
 const MAX_WARNINGS = 3;
 const MAX_LINE = 100;
 
+/** How core words the failure of an image a stopped run never processed (compress.ts). */
+const NOT_PROCESSED = "not processed: ";
+
 const clip = (text: string, max = MAX_LINE) =>
   text.length > max ? `${text.slice(0, max - 1)}…` : text;
 
@@ -52,8 +55,15 @@ export function summaryText(report: JobReport): string {
       `Still working: call tinify_status with job_id ${report.job_id} and after ${report.next_after}.`,
     );
   }
+  // Images a stop left are counted apart from failures, and aren't listed with them: a
+  // model could take them for broken images. The structured report keeps them all.
+  const notProcessed = report.stopped?.notProcessed ?? 0;
+  const failures = report.stopped
+    ? report.failures.filter((f) => !f.message.startsWith(NOT_PROCESSED))
+    : report.failures;
+  const failed = Math.max(0, totals.failed - notProcessed);
   lines.push(
-    `${totals.images} images: ${totals.compressed} ${report.dryRun ? "would be compressed" : "compressed"}, ${totals.unchanged} unchanged, ${totals.skipped} skipped, ${totals.failed} failed.`,
+    `${totals.images} images: ${totals.compressed} ${report.dryRun ? "would be compressed" : "compressed"}, ${totals.unchanged} unchanged, ${totals.skipped} skipped, ${failed} failed${notProcessed > 0 ? `, ${notProcessed} not processed` : ""}.`,
   );
   if (!report.dryRun && totals.bytes_before > 0) {
     const percent = Math.round((totals.bytes_saved / totals.bytes_before) * 100);
@@ -74,13 +84,13 @@ export function summaryText(report: JobReport): string {
   for (const skip of report.skipped) counts.set(skip.reason, (counts.get(skip.reason) ?? 0) + 1);
   for (const [reason, n] of counts) lines.push(SKIP_TEXT[reason](n));
 
-  if (report.failures.length > 0) {
+  if (failures.length > 0) {
     lines.push("Failures:");
-    for (const f of report.failures.slice(0, MAX_FAILURES)) {
+    for (const f of failures.slice(0, MAX_FAILURES)) {
       lines.push(`- ${clip(`${f.path}: ${f.message}`)}`);
     }
-    if (report.failures.length > MAX_FAILURES) {
-      lines.push(`…and ${report.failures.length - MAX_FAILURES} more`);
+    if (failures.length > MAX_FAILURES) {
+      lines.push(`…and ${failures.length - MAX_FAILURES} more`);
     }
   }
   if (report.omitted > 0) {
