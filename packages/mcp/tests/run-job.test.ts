@@ -1,0 +1,265 @@
+import { afterEach, beforeEach, expect, mock, test } from "bun:test";
+import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
+
+import { compressFiles } from "@tinify/core/compress";
+import { CliError } from "@tinify/core/errors";
+import { resolveFiles } from "@tinify/core/files";
+import { lockFiles } from "@tinify/core/lock";
+import { CompressedRecord } from "@tinify/core/record";
+
+import { cleanDir, IS_WINDOWS, makeTinifyMock, tempDir } from "../../core/tests/helpers";
+
+const tinifyMock = makeTinifyMock();
+mock.module("tinify", () => tinifyMock);
+
+import { compressParams } from "../src/args";
+import type { CompressParams, CompressTool } from "../src/args";
+import { DEFAULT_LIMITS, Jobs } from "../src/jobs";
+import type { JobReport } from "../src/jobs";
+import { summaryText } from "../src/results";
+import { compressJobRunner } from "../src/run-job";
+import type { RunJobDeps } from "../src/run-job";
+
+let dir: string;
+let lockDir: string;
+let getApiKey: ReturnType<typeof mock<() => Promise<string>>>;
+let setTinifyKey: ReturnType<typeof mock<(key: string) => void>>;
+let validateKey: ReturnType<typeof mock<() => Promise<void>>>;
+let loadRecord: ReturnType<typeof mock<RunJobDeps["loadRecord"]>>;
+let count: number | undefined;
+
+beforeEach(() => {
+  dir = tempDir("tinify-mcp-run-");
+  lockDir = tempDir("tinify-mcp-lock-");
+  tinifyMock.default.fromFile.mockClear();
+  tinifyMock.default.fromBuffer.mockClear();
+  tinifyMock.result.toBuffer.mockImplementation(() => Promise.resolve(new Uint8Array(1000)));
+  getApiKey = mock(() => Promise.resolve("k"));
+  setTinifyKey = mock(() => {});
+  validateKey = mock(() => Promise.resolve());
+  loadRecord = mock(async (warn) => new CompressedRecord(join(dir, "record"), warn));
+  count = undefined;
+});
+afterEach(() => {
+  cleanDir(dir);
+  cleanDir(lockDir);
+});
+
+function content(size: number): Uint8Array<ArrayBuffer> {
+  return new Uint8Array(size).fill(7);
+}
+function image(name: string, size = 5000): string {
+  const path = join(dir, name);
+  mkdirSync(join(path, ".."), { recursive: true });
+  writeFileSync(path, content(size));
+  return path;
+}
+const uploads = () =>
+  tinifyMock.default.fromFile.mock.calls.length + tinifyMock.default.fromBuffer.mock.calls.length;
+
+/** Runs a call through a real Jobs and waits for the runner itself to return. */
+async function run(
+  tool: CompressTool,
+  args: Record<string, unknown>,
+  overrides: Partial<RunJobDeps> = {},
+): Promise<JobReport> {
+  const runner = compressJobRunner({
+    resolveFiles,
+    getApiKey,
+    setTinifyKey,
+    validateKey,
+    loadRecord,
+    compressFiles,
+    lock: lockFiles(lockDir),
+    imageTimeoutMs: 10_000,
+    compressionCount: () => count,
+    ...overrides,
+  });
+  let ran: Promise<void> = Promise.resolve();
+  const jobs = new Jobs<CompressParams>((job, p) => {
+    ran = runner(job, p);
+    return ran;
+  }, DEFAULT_LIMITS);
+  const params = compressParams(tool, args);
+  const job = jobs.submit(params, params.dry_run);
+  await jobs.wait(job, Date.now() + 30_000);
+  // The job can end (a failure) before the runner has returned.
+  await ran.catch(() => {});
+  return jobs.report(job, 0);
+}
+
+test("tinify_compress writes into output_dir and reports full paths, totals and the estimate", async () => {
+  const a = image("a.png");
+  const out = join(dir, "out");
+  const report = await run("tinify_compress", {
+    paths: [a],
+    output_dir: out,
+    resize: { width: 50 },
+  });
+  expect(report.status).toBe("done");
+  expect(report.error).toBeUndefined();
+  expect(report.results).toHaveLength(1);
+  expect(report.results[0]?.path).toBe(a);
+  expect(report.results[0]?.outputPath).toBe(join(out, "a.png"));
+  expect(statSync(join(out, "a.png")).size).toBe(1000);
+  expect(report.totals).toMatchObject({
+    images: 1,
+    compressed: 1,
+    bytes_before: 5000,
+    bytes_after: 1000,
+    bytes_saved: 4000,
+    estimated_compressions: 2,
+  });
+  expect(new Uint8Array(readFileSync(a))).toEqual(content(5000));
+});
+
+test("tinify_compress never replaces an input: same-format convert is skipped as would-replace-input", async () => {
+  const a = image("a.webp");
+  const report = await run("tinify_compress", { paths: [a], convert: "webp" });
+  expect(report.skipped).toHaveLength(1);
+  expect(report.skipped[0]?.reason).toBe("would-replace-input");
+  expect(uploads()).toBe(0);
+  expect(new Uint8Array(readFileSync(a))).toEqual(content(5000));
+});
+
+test("tinify_compress_in_place replaces originals", async () => {
+  const a = image("a.png");
+  const report = await run("tinify_compress_in_place", { paths: [a] });
+  expect(report.status).toBe("done");
+  expect(report.results[0]?.path).toBe(a);
+  expect(statSync(a).size).toBe(1000);
+});
+
+test("a dry run needs no key and uploads nothing", async () => {
+  const a = image("a.png");
+  const report = await run("tinify_compress_in_place", { paths: [a], dry_run: true });
+  expect(report.dryRun).toBe(true);
+  expect(report.status).toBe("done");
+  expect(getApiKey).not.toHaveBeenCalled();
+  expect(uploads()).toBe(0);
+  expect(statSync(a).size).toBe(5000);
+});
+
+test("no images found: the job fails with no-images", async () => {
+  const report = await run("tinify_compress_in_place", { paths: [dir] });
+  expect(report.status).toBe("failed");
+  expect(report.error?.code).toBe("no-images");
+});
+
+test("every image failing: status done, failures listed, no error code", async () => {
+  tinifyMock.result.toBuffer.mockImplementation(() =>
+    Promise.reject(new tinifyMock.default.ClientError("bad image", 400)),
+  );
+  const a = image("a.png");
+  const b = image("b.png");
+  const report = await run("tinify_compress_in_place", { paths: [a, b] });
+  expect(report.status).toBe("done");
+  expect(report.error).toBeUndefined();
+  expect(report.failures.map((f) => f.path).toSorted()).toEqual([a, b]);
+  expect(report.totals.failed).toBe(2);
+});
+
+test("monthly limit on the first upload: error monthly-limit, the rest not processed", async () => {
+  tinifyMock.result.toBuffer.mockImplementation(() =>
+    Promise.reject(new tinifyMock.default.AccountError("limit", 429)),
+  );
+  const paths = ["a.png", "b.png", "c.png", "d.png"].map((n) => image(n));
+  const report = await run("tinify_compress_in_place", { paths });
+  expect(report.status).toBe("failed");
+  expect(report.error?.code).toBe("monthly-limit");
+  expect(report.error?.message).toContain("https://tinypng.com/dashboard/api");
+  expect(report.failures.map((f) => f.path).toSorted()).toEqual(paths.toSorted());
+  expect(report.failures.some((f) => f.message.includes("not processed"))).toBe(true);
+});
+
+test("output_dir that is the images' folder: skipped, and the text says to use tinify_compress_in_place", async () => {
+  const a = image("a.png");
+  const report = await run("tinify_compress", { paths: [a], output_dir: dir });
+  expect(report.status).toBe("done");
+  expect(report.skipped).toHaveLength(1);
+  expect(report.skipped[0]?.reason).toBe("would-replace-input");
+  expect(uploads()).toBe(0);
+  const text = summaryText(report);
+  expect(text).toContain("output_dir leads back to the image");
+  expect(text).toContain("tinify_compress_in_place");
+  expect(text).not.toContain("--");
+});
+
+test.skipIf(IS_WINDOWS)("an outside symlink is reported as skipped", async () => {
+  image("walk/a.png");
+  const outside = tempDir("tinify-mcp-outside-");
+  try {
+    writeFileSync(join(outside, "b.png"), content(5000));
+    const link = join(dir, "walk", "link.png");
+    symlinkSync(join(outside, "b.png"), link);
+    const report = await run("tinify_compress_in_place", { paths: [join(dir, "walk")] });
+    expect(report.skipped).toEqual([
+      { n: expect.any(Number), path: link, outputPath: link, reason: "outside-named-paths" },
+    ]);
+    expect(report.results).toHaveLength(1);
+    expect(summaryText(report)).toContain("points outside the paths named");
+  } finally {
+    cleanDir(outside);
+  }
+});
+
+test("messages use full paths even when the working folder is elsewhere", async () => {
+  const a = image("a.png");
+  const bad = image("bad.png");
+  writeFileSync(join(dir, "x.txt"), "text");
+  const out = join(dir, "out");
+  const elsewhere = tempDir("tinify-mcp-cwd-");
+  const before = process.cwd();
+  tinifyMock.result.toBuffer.mockImplementation(() => Promise.reject(new Error("boom")));
+  try {
+    process.chdir(elsewhere);
+    const report = await run("tinify_compress", {
+      paths: [a, bad, join(dir, "x.txt")],
+      output_dir: out,
+    });
+    expect(report.failures).toHaveLength(2);
+    for (const f of report.failures) expect(isAbsolute(f.path)).toBe(true);
+    expect(report.warnings.every((w) => !w.startsWith("tinify: "))).toBe(true);
+    expect(report.warnings.join("\n")).toContain(join(dir, "x.txt"));
+    expect(summaryText(report)).toContain(a);
+  } finally {
+    process.chdir(before);
+    cleanDir(elsewhere);
+  }
+});
+
+test("a key error stops before any upload: key-rejected", async () => {
+  validateKey.mockImplementation(() =>
+    Promise.reject(new CliError("API key rejected by Tinify: no", 1, "key-rejected")),
+  );
+  const report = await run("tinify_compress_in_place", { paths: [image("a.png")] });
+  expect(report.status).toBe("failed");
+  expect(report.error?.code).toBe("key-rejected");
+  expect(uploads()).toBe(0);
+});
+
+test("an unexpected error fails the job as internal", async () => {
+  loadRecord.mockImplementation(() => Promise.reject(new Error("disk on fire")));
+  const report = await run("tinify_compress_in_place", { paths: [image("a.png")] });
+  expect(report.error).toEqual({ code: "internal", message: "disk on fire" });
+});
+
+test("compressions this month comes from the client after the job", async () => {
+  count = 7;
+  const report = await run("tinify_compress_in_place", { paths: [image("a.png")] });
+  expect(report.totals.compressions_this_month).toBe(7);
+  count = undefined;
+  const again = await run("tinify_compress_in_place", { paths: [image("b.png")] });
+  expect(again.totals.compressions_this_month).toBeNull();
+});
+
+test("two jobs in a row: the key is read again and the record reloaded for each", async () => {
+  getApiKey.mockImplementationOnce(() => Promise.resolve("k1"));
+  getApiKey.mockImplementationOnce(() => Promise.resolve("k2"));
+  await run("tinify_compress_in_place", { paths: [image("a.png")] });
+  await run("tinify_compress_in_place", { paths: [image("b.png")] });
+  expect(setTinifyKey.mock.calls.map((c) => c[0])).toEqual(["k1", "k2"]);
+  expect(loadRecord).toHaveBeenCalledTimes(2);
+  expect(existsSync(join(dir, "a.png"))).toBe(true);
+});

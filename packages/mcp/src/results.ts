@@ -1,0 +1,107 @@
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { formatBytes } from "@tinify/core/bytes";
+
+import type { JobReport, JobSkip } from "./jobs";
+
+const MAX_TEXT = 4000;
+const MAX_FAILURES = 20;
+const MAX_WARNINGS = 3;
+const MAX_LINE = 100;
+
+const clip = (text: string, max = MAX_LINE) =>
+  text.length > max ? `${text.slice(0, max - 1)}…` : text;
+
+const SKIP_TEXT: Record<JobSkip["reason"], (n: number) => string> = {
+  "would-replace-input": (n) =>
+    `${n} skipped: output_dir leads back to the image itself, so the result would replace it. Use another output_dir, or tinify_compress_in_place to replace originals.`,
+  "outside-named-paths": (n) =>
+    `${n} skipped: a symlink found in a folder points outside the paths named in the call, so it was left out.`,
+  "already-compressed": (n) =>
+    `${n} skipped: already compressed by Tinify. Set recompress to redo them.`,
+  "result-exists": (n) => `${n} skipped: the result already exists.`,
+  "result-of-input": (n) => `${n} skipped: the result of another image in the call.`,
+  ambiguous: (n) => `${n} skipped: two images in the call would write the same result.`,
+};
+
+function statusLine(report: JobReport): string {
+  const id = `Job ${report.job_id}`;
+  const dry = report.dryRun ? " (dry run, nothing uploaded)" : "";
+  const { totals } = report;
+  switch (report.status) {
+    case "queued":
+      return `${id} is queued${dry}.`;
+    case "running":
+      return `${id} is running${dry}: ${totals.compressed + totals.unchanged + totals.skipped + totals.failed} of ${totals.images} images processed.`;
+    case "done":
+      return `${id} is done${dry}.`;
+    case "stopped":
+      return `${id} was stopped${dry}${report.stopped ? ` (${report.stopped.reason}), ${report.stopped.notProcessed} not processed` : ""}.`;
+    case "failed":
+      return `${id} failed${dry}.`;
+  }
+}
+
+/** The report as text for the model: bounded to under 4,000 characters, whatever the job's size. */
+export function summaryText(report: JobReport): string {
+  const { totals } = report;
+  const lines = [statusLine(report)];
+  if (report.status === "queued" || report.status === "running") {
+    lines.push(
+      `Still working: call tinify_status with job_id ${report.job_id} and after ${report.next_after}.`,
+    );
+  }
+  lines.push(
+    `${totals.images} images: ${totals.compressed} compressed, ${totals.unchanged} unchanged, ${totals.skipped} skipped, ${totals.failed} failed.`,
+  );
+  if (!report.dryRun && totals.bytes_before > 0) {
+    const percent = Math.round((totals.bytes_saved / totals.bytes_before) * 100);
+    lines.push(
+      `Saved ${formatBytes(totals.bytes_saved)} of ${formatBytes(totals.bytes_before)} (${percent}%).`,
+    );
+  }
+  if (totals.estimated_compressions > 0) {
+    lines.push(
+      `Compressions: about ${totals.estimated_compressions} ${report.dryRun ? "would be used" : "used"} by this job.`,
+    );
+  }
+  if (totals.compressions_this_month !== null) {
+    lines.push(`Compressions this month: ${totals.compressions_this_month}.`);
+  }
+
+  const counts = new Map<JobSkip["reason"], number>();
+  for (const skip of report.skipped) counts.set(skip.reason, (counts.get(skip.reason) ?? 0) + 1);
+  for (const [reason, n] of counts) lines.push(SKIP_TEXT[reason](n));
+
+  if (report.failures.length > 0) {
+    lines.push("Failures:");
+    for (const f of report.failures.slice(0, MAX_FAILURES)) {
+      lines.push(`- ${clip(`${f.path}: ${f.message}`)}`);
+    }
+    if (report.failures.length > MAX_FAILURES) {
+      lines.push(`…and ${report.failures.length - MAX_FAILURES} more`);
+    }
+  }
+  if (report.omitted > 0) {
+    lines.push(`${report.omitted} more entries are not in this report.`);
+  }
+  if (report.warnings.length > 0) {
+    lines.push("Warnings:");
+    for (const w of report.warnings.slice(0, MAX_WARNINGS)) lines.push(`- ${clip(w)}`);
+    if (report.warnings.length > MAX_WARNINGS) {
+      lines.push(`…and ${report.warnings.length - MAX_WARNINGS} more`);
+    }
+  }
+  if (report.error) lines.push(`Error ${report.error.code}: ${clip(report.error.message, 300)}`);
+
+  const text = lines.join("\n");
+  return text.length < MAX_TEXT ? text : `${text.slice(0, MAX_TEXT - 2)}…`;
+}
+
+export function toolResult(report: JobReport): CallToolResult {
+  const result: CallToolResult = {
+    content: [{ type: "text", text: summaryText(report) }],
+    structuredContent: report as unknown as Record<string, unknown>,
+  };
+  if (report.error) result.isError = true;
+  return result;
+}
