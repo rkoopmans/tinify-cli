@@ -6,8 +6,12 @@
  */
 import { expect, test } from "bun:test";
 
-// With bash, as the release workflow runs it, so this works in Git Bash on Windows too.
-// From the script's folder, so bash is never handed a Windows path.
+// The release workflow runs the script on Linux only. On Windows, a bare `bash` can be
+// System32's WSL launcher and `sort` System32's sort.exe (which is why the CLI's e2e
+// harness doesn't use bash there), so these tests don't run on Windows.
+const IS_WINDOWS = process.platform === "win32";
+
+// With bash, as the release workflow runs it.
 function makeLatest(tag: string, latest: string) {
   const result = Bun.spawnSync(["bash", "make-latest.sh", tag, latest], {
     cwd: import.meta.dir,
@@ -21,7 +25,7 @@ function makeLatest(tag: string, latest: string) {
   };
 }
 
-test.each([
+test.skipIf(IS_WINDOWS).each([
   ["mcp-v9.0.0", "cli-v1.2.0", "false"],
   ["mcp-v1.0.0", "", "false"],
   ["cli-v1.3.0", "cli-v1.2.0", "true"],
@@ -37,7 +41,7 @@ test.each([
   expect(result.exitCode).toBe(0);
 });
 
-test.each(["cli-main", "v1.2.0", ""])("tag %p is refused", (tag) => {
+test.skipIf(IS_WINDOWS).each(["cli-main", "v1.2.0", ""])("tag %p is refused", (tag) => {
   const result = makeLatest(tag, "cli-v1.2.0");
   expect(result.exitCode).toBe(1);
   expect(result.stdout).toBe("");
