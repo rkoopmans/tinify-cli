@@ -7,10 +7,12 @@ import { fullPath } from "../src/paths";
 const IS_WINDOWS = process.platform === "win32";
 
 test("~ and ~/photos expand under home", () => {
-  expect(fullPath("~", "paths", "/home/u")).toBe(resolve("/home/u"));
-  expect(fullPath("~/photos", "paths", "/home/u")).toBe(resolve("/home/u/photos"));
+  // A full path on every system, as homedir() is.
+  const home = resolve("/home/u");
+  expect(fullPath("~", "paths", home)).toBe(home);
+  expect(fullPath("~/photos", "paths", home)).toBe(resolve("/home/u/photos"));
   // A shell reads a doubled slash as one.
-  expect(fullPath("~//photos", "paths", "/home/u")).toBe(resolve("/home/u/photos"));
+  expect(fullPath("~//photos", "paths", home)).toBe(resolve("/home/u/photos"));
 });
 
 test("an absolute path is returned resolved", () => {
