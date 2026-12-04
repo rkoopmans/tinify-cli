@@ -61,14 +61,15 @@ export function compressJobRunner(deps: RunJobDeps): JobRunner<CompressParams> {
         recompress: params.recompress,
         record: prepared.record,
         inputFailures: prepared.failures,
-        ui: jobUI(job),
+        ui: jobUI(job, prepared.outside.length),
         signal: job.shutdownSignal,
         gracefulStop: job.stopSignal,
         neverWriteInput: params.tool === "tinify_compress",
         imageTimeoutMs: deps.imageTimeoutMs,
         safeWrites: { lock: deps.lock },
       });
-      job.compressionsThisMonth = deps.compressionCount() ?? null;
+      // A dry run makes no request, so the client's count would be an earlier job's.
+      if (!params.dry_run) job.compressionsThisMonth = deps.compressionCount() ?? null;
     } catch (err) {
       if (err instanceof ToolError) throw err;
       const mapped = fromCoreError(err);

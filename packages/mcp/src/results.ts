@@ -13,12 +13,13 @@ const clip = (text: string, max = MAX_LINE) =>
 
 const SKIP_TEXT: Record<JobSkip["reason"], (n: number) => string> = {
   "would-replace-input": (n) =>
-    `${n} skipped: output_dir leads back to the image itself, so the result would replace it. Use another output_dir, or tinify_compress_in_place to replace originals.`,
+    `${n} skipped: their result would replace the image itself (the same name and format, or an output_dir that leads back to it). Use an output_dir elsewhere, or tinify_compress_in_place to replace originals.`,
   "outside-named-paths": (n) =>
     `${n} skipped: a symlink found in a folder points outside the paths named in the call, so it was left out.`,
   "already-compressed": (n) =>
     `${n} skipped: already compressed by Tinify. Set recompress to redo them.`,
-  "result-exists": (n) => `${n} skipped: the result already exists.`,
+  "result-exists": (n) =>
+    `${n} skipped: the result already exists. tinify_compress never overwrites a file: remove those results, or choose another output_dir.`,
   "result-of-input": (n) => `${n} skipped: the result of another image in the call.`,
   ambiguous: (n) => `${n} skipped: two images in the call would write the same result.`,
 };
@@ -51,7 +52,7 @@ export function summaryText(report: JobReport): string {
     );
   }
   lines.push(
-    `${totals.images} images: ${totals.compressed} compressed, ${totals.unchanged} unchanged, ${totals.skipped} skipped, ${totals.failed} failed.`,
+    `${totals.images} images: ${totals.compressed} ${report.dryRun ? "would be compressed" : "compressed"}, ${totals.unchanged} unchanged, ${totals.skipped} skipped, ${totals.failed} failed.`,
   );
   if (!report.dryRun && totals.bytes_before > 0) {
     const percent = Math.round((totals.bytes_saved / totals.bytes_before) * 100);
@@ -87,9 +88,10 @@ export function summaryText(report: JobReport): string {
   if (report.warnings.length > 0) {
     lines.push("Warnings:");
     for (const w of report.warnings.slice(0, MAX_WARNINGS)) lines.push(`- ${clip(w)}`);
-    if (report.warnings.length > MAX_WARNINGS) {
-      lines.push(`…and ${report.warnings.length - MAX_WARNINGS} more`);
-    }
+    // The job's own "…and K more warnings" line stands for K warnings, not one.
+    const last = report.warnings.at(-1)?.match(/^…and (\d+) more warnings$/);
+    const total = last ? report.warnings.length - 1 + Number(last[1]) : report.warnings.length;
+    if (total > MAX_WARNINGS) lines.push(`…and ${total - MAX_WARNINGS} more`);
   }
   if (report.error) lines.push(`Error ${report.error.code}: ${clip(report.error.message, 300)}`);
 

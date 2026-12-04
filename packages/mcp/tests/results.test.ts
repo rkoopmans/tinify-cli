@@ -72,3 +72,17 @@ test("isError only with an error", () => {
     "no-images",
   );
 });
+
+test("the warning count adds the warnings the job dropped", () => {
+  const warnings = [...Array.from({ length: 20 }, (_, i) => `w${i}`), "…and 5 more warnings"];
+  expect(summaryText(report({ warnings }))).toContain("…and 22 more");
+  expect(summaryText(report({ warnings: ["a", "b"] }))).not.toContain("more");
+});
+
+test("the would-replace-input text covers both causes", () => {
+  const text = summaryText(
+    report({ skipped: [{ n: 1, path: "/a", outputPath: "/a", reason: "would-replace-input" }] }),
+  );
+  expect(text).toContain("same name and format");
+  expect(text).toContain("output_dir that leads back to it");
+});

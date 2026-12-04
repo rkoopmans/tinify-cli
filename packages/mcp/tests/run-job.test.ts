@@ -69,7 +69,7 @@ function image(name: string, size = 5000): string {
 const uploads = () =>
   tinifyMock.default.fromFile.mock.calls.length + tinifyMock.default.fromBuffer.mock.calls.length;
 
-/** Runs a call through a real Jobs and waits for the runner itself to return. */
+/** Runs a call through a real Jobs and reports as a caller would, right after the wait. */
 async function run(
   tool: CompressTool,
   args: Record<string, unknown>,
@@ -87,16 +87,10 @@ async function run(
     compressionCount: () => count,
     ...overrides,
   });
-  let ran: Promise<void> = Promise.resolve();
-  const jobs = new Jobs<CompressParams>((job, p) => {
-    ran = runner(job, p);
-    return ran;
-  }, DEFAULT_LIMITS);
+  const jobs = new Jobs<CompressParams>(runner, DEFAULT_LIMITS);
   const params = compressParams(tool, args);
   const job = jobs.submit(params, params.dry_run);
   await jobs.wait(job, Date.now() + 30_000);
-  // The job can end (a failure) before the runner has returned.
-  await ran.catch(() => {});
   return jobs.report(job, 0);
 }
 
@@ -132,6 +126,26 @@ test("tinify_compress never replaces an input: same-format convert is skipped as
   expect(report.skipped[0]?.reason).toBe("would-replace-input");
   expect(uploads()).toBe(0);
   expect(new Uint8Array(readFileSync(a))).toEqual(content(5000));
+  const text = summaryText(report);
+  expect(text).toContain("same name and format");
+  expect(text).toContain("tinify_compress_in_place");
+});
+
+test("an existing result is skipped, and the text says tinify_compress never overwrites", async () => {
+  const a = image("a.png");
+  const out = join(dir, "out");
+  image("out/a.png", 300);
+  const report = await run("tinify_compress", { paths: [a], output_dir: out });
+  expect(report.skipped.map((s) => s.reason)).toEqual(["result-exists"]);
+  expect(uploads()).toBe(0);
+  expect(summaryText(report)).toContain("tinify_compress never overwrites a file");
+});
+
+test("a dry run leaves the monthly count null and words the counts as would-be", async () => {
+  count = 9;
+  const report = await run("tinify_compress_in_place", { paths: [image("a.png")], dry_run: true });
+  expect(report.totals.compressions_this_month).toBeNull();
+  expect(summaryText(report)).toContain("1 would be compressed");
 });
 
 test("tinify_compress_in_place replaces originals", async () => {
@@ -182,6 +196,7 @@ test("monthly limit on the first upload: error monthly-limit, the rest not proce
   expect(report.error?.message).toContain("https://tinypng.com/dashboard/api");
   expect(report.failures.map((f) => f.path).toSorted()).toEqual(paths.toSorted());
   expect(report.failures.some((f) => f.message.includes("not processed"))).toBe(true);
+  expect(report.totals.failed).toBe(4);
 });
 
 test("output_dir that is the images' folder: skipped, and the text says to use tinify_compress_in_place", async () => {
@@ -192,7 +207,7 @@ test("output_dir that is the images' folder: skipped, and the text says to use t
   expect(report.skipped[0]?.reason).toBe("would-replace-input");
   expect(uploads()).toBe(0);
   const text = summaryText(report);
-  expect(text).toContain("output_dir leads back to the image");
+  expect(text).toContain("an output_dir that leads back to it");
   expect(text).toContain("tinify_compress_in_place");
   expect(text).not.toContain("--");
 });
@@ -209,6 +224,7 @@ test.skipIf(IS_WINDOWS)("an outside symlink is reported as skipped", async () =>
       { n: expect.any(Number), path: link, outputPath: link, reason: "outside-named-paths" },
     ]);
     expect(report.results).toHaveLength(1);
+    expect(report.totals).toMatchObject({ images: 2, compressed: 1, skipped: 1 });
     expect(summaryText(report)).toContain("points outside the paths named");
   } finally {
     cleanDir(outside);
