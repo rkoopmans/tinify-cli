@@ -49,11 +49,11 @@ function texts(waitMs: number) {
       "Ending a call doesn't stop its job: only tinify_stop does.",
     compress:
       "Compresses images (PNG, JPEG, WebP, AVIF) with the Tinify API, optionally converting or resizing them, and writes the results to output_dir. " +
-      "It spends credits: one per image, plus one for a resize and one for a conversion; a dry run (dry_run: true) is free. " +
+      "It spends credits: one per image, or two to resize or convert it (both at once still cost two); a dry run (dry_run: true) is free. " +
       `${paths} ${waitNote}`,
     inPlace:
       "Compresses images (PNG, JPEG, WebP, AVIF) with the Tinify API and replaces the originals with the results; the originals are gone afterwards. " +
-      "It spends credits: one per image, plus one for a resize; a dry run (dry_run: true) is free. " +
+      "It spends credits: one per image, or two to resize it; a dry run (dry_run: true) is free. " +
       `${paths} ${waitNote}`,
     status:
       `Reports on a compress job, waiting about ${wait} for more results if it is still running. ` +

@@ -79,7 +79,8 @@ function unlessAborted<T>(work: Promise<T>, signals: AbortSignal[]): Promise<T |
 export function compressJobRunner(deps: RunJobDeps): JobRunner<CompressParams> {
   return async (job: Job, params: CompressParams) => {
     const warn = (message: string) => job.warn(withoutPrefix(message));
-    job.costPerImage = 1 + (params.resize ? 1 : 0) + (params.convert ? 1 : 0);
+    // Resize and convert go to Tinify in one request, which costs one compression more.
+    job.costPerImage = params.resize || params.convert ? 2 : 1;
     try {
       // Finding the images and checking the key can take long, or never end (a request
       // that is never answered): tinify_stop and shutdown don't wait for them.

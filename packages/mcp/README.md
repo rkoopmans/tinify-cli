@@ -179,7 +179,8 @@ All paths must be full paths; a leading `~/` is the home folder.
 | `tinify_account`           | Checks the key without using a credit, and reports compressions used this month.                                                                                                         |
 
 Both compress tools take `dry_run` to list what would happen, with no upload, no credit and
-no key. Each compression uses one of your plan's monthly compressions.
+no key. Each image uses one of your plan's monthly compressions, or two when it's resized or
+converted (both at once still use two).
 
 ## Long runs
 

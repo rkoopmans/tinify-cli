@@ -115,6 +115,16 @@ test("tinify_compress writes into output_dir and reports full paths, totals and 
   expect(new Uint8Array(readFileSync(a))).toEqual(content(5000));
 });
 
+test("resizing and converting at once is estimated at two compressions, not three", async () => {
+  const report = await run("tinify_compress", {
+    paths: [image("a.png")],
+    output_dir: join(dir, "out"),
+    convert: "webp",
+    resize: { width: 50 },
+  });
+  expect(report.totals).toMatchObject({ compressed: 1, estimated_compressions: 2 });
+});
+
 test("tinify_compress never replaces an input: same-format convert is skipped as would-replace-input", async () => {
   const a = image("a.webp");
   const report = await run("tinify_compress", { paths: [a], convert: "webp" });

@@ -90,7 +90,7 @@ export class Job {
   readonly id = randomBytes(4).toString("hex");
   readonly stopSignal: AbortSignal;
   readonly shutdownSignal: AbortSignal;
-  /** Compressions one returned image is estimated to cost: 1, +1 resize, +1 convert. */
+  /** Compressions one returned image is estimated to cost: 1, or 2 to resize or convert. */
   costPerImage = 1;
   compressionsThisMonth: number | null = null;
 
