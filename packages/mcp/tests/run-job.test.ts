@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
@@ -230,6 +231,47 @@ test.skipIf(IS_WINDOWS)("an outside symlink is reported as skipped", async () =>
     cleanDir(outside);
   }
 });
+
+test.skipIf(IS_WINDOWS)(
+  "a walked symlink retargeted outside after the walk is neither uploaded nor replaced",
+  async () => {
+    // Hidden, so the walk finds the image only through the link.
+    const target = image("walk/.a.png");
+    const link = join(dir, "walk", "link.png");
+    symlinkSync(target, link);
+    const outside = tempDir("tinify-mcp-outside-");
+    try {
+      const b = join(outside, "b.png");
+      writeFileSync(b, content(5000));
+      const report = await run(
+        "tinify_compress_in_place",
+        { paths: [join(dir, "walk")] },
+        {
+          // Retargeted after the walk, as while the job waits in the queue.
+          resolveFiles: async (...args) => {
+            const found = await resolveFiles(...args);
+            rmSync(link);
+            symlinkSync(b, link);
+            return found;
+          },
+        },
+      );
+      expect(report.failures).toEqual([
+        {
+          n: 1,
+          path: link,
+          message:
+            "changed since it was found: it now leads to another file, so it wasn't uploaded",
+        },
+      ]);
+      expect(uploads()).toBe(0);
+      expect(new Uint8Array(readFileSync(b))).toEqual(content(5000));
+      expect(new Uint8Array(readFileSync(target))).toEqual(content(5000));
+    } finally {
+      cleanDir(outside);
+    }
+  },
+);
 
 test("messages use full paths even when the working folder is elsewhere", async () => {
   const a = image("a.png");
