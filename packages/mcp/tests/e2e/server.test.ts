@@ -547,8 +547,9 @@ describe.each(["npm", "mcpb"] as const satisfies Build[])("the %s build", (build
   });
 });
 
-test("the packed .mcpb holds manifest.json and the bundled server", () => {
+test("the packed .mcpb holds manifest.json, its icon and the bundled server", () => {
   const names = zipEntries(builtMcpb());
   expect(names).toContain("manifest.json");
+  expect(names).toContain("icon.png");
   expect(names).toContain("server/index.mjs");
 }, 300_000);

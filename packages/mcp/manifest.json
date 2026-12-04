@@ -4,6 +4,7 @@
   "display_name": "Tinify",
   "version": "1.0.0",
   "description": "Compress, convert and resize images with the Tinify API (TinyPNG).",
+  "icon": "icon.png",
   "long_description": "Ask Claude to compress images or whole folders, convert them to WebP, AVIF, JPEG XL or JPEG, or resize them, using the Tinify API. Compressed files are written to a folder you name, or replace the originals when you ask for that. A dry run lists what would happen without using any credit. You need a Tinify API key from https://tinypng.com/developers, unless you have already saved one with the Tinify CLI.",
   "author": {
     "name": "Tinify",
