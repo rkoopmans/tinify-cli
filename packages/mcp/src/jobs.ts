@@ -56,6 +56,8 @@ export const DEFAULT_LIMITS: JobLimits = {
   reportCap: 100,
 };
 
+const MAX_WARNINGS = 20;
+
 type Entry = NewEntry & { n: number };
 
 export class Job {
@@ -70,6 +72,8 @@ export class Job {
   readonly entries: Entry[] = [];
   /** @internal */
   readonly warnings: string[] = [];
+  /** @internal Warnings past the cap, counted but not kept. */
+  droppedWarnings = 0;
   /** @internal */
   stopped?: { reason: string; notProcessed: number };
   /** @internal */
@@ -133,7 +137,8 @@ export class Job {
   }
 
   warn(message: string): void {
-    this.warnings.push(message);
+    if (this.warnings.length < MAX_WARNINGS) this.warnings.push(message);
+    else this.droppedWarnings++;
     this.notify();
   }
 
@@ -230,6 +235,12 @@ export class Jobs<P> {
   get(id?: string): Job {
     this.prune();
     const job = id === undefined ? this.jobs.at(-1) : this.jobs.find((j) => j.id === id);
+    if (!job && id === undefined) {
+      throw new ToolError(
+        "unknown-job",
+        "there is no job yet. Start one with tinify_compress or tinify_compress_in_place.",
+      );
+    }
     if (!job) {
       throw new ToolError(
         "unknown-job",
@@ -242,6 +253,7 @@ export class Jobs<P> {
   stop(id: string): Job {
     const job = this.get(id);
     if (job.status === "queued") {
+      this.params.delete(job);
       job.stopController.abort();
       job.stopped = { reason: "stopped", notProcessed: 0 };
       job.end("stopped");
@@ -291,7 +303,10 @@ export class Jobs<P> {
       results: [],
       skipped: [],
       failures: [],
-      warnings: [...job.warnings],
+      warnings:
+        job.droppedWarnings > 0
+          ? [...job.warnings, `…and ${job.droppedWarnings} more warnings`]
+          : [...job.warnings],
       totals: job.totals(),
       next_after: job.entryCount,
       omitted: ordered.length - kept.length,
@@ -311,6 +326,7 @@ export class Jobs<P> {
     this.closing = true;
     for (const job of this.jobs) {
       if (job.status !== "queued") continue;
+      this.params.delete(job);
       job.stopped = { reason: "shutdown", notProcessed: 0 };
       job.stopController.abort();
       job.end("stopped");
@@ -336,6 +352,8 @@ export class Jobs<P> {
     this.params.delete(job);
     job.begin();
     const promise = (async () => {
+      // Let `current` be set before the runner can finish, even if it throws at once.
+      await Promise.resolve();
       try {
         await this.run(job, params);
       } catch (err) {

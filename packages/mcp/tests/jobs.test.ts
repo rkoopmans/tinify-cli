@@ -131,14 +131,20 @@ test("5,000 entries: a report holds 100, omitted 4,900, totals count all 5,000",
   const job = jobs.submit("a", false);
   await tick();
   job.setImageCount(5000);
-  for (let i = 0; i < 5000; i++) job.add(i === 4999 ? failure("/late") : result());
+  for (let i = 0; i < 5000; i++) {
+    job.add(i === 4999 ? failure("/late") : i % 2 === 0 ? result() : skip("/s"));
+  }
   const report = jobs.report(job, 0);
   expect(report.results.length + report.skipped.length + report.failures.length).toBe(100);
+  // the other 99 are the oldest, by n, with results (odd n) and skips (even n) interleaved
+  expect(report.results.map((e) => e.n)).toEqual(Array.from({ length: 50 }, (_, i) => 2 * i + 1));
+  expect(report.skipped.map((e) => e.n)).toEqual(Array.from({ length: 49 }, (_, i) => 2 * i + 2));
   // failures come first, so the late one survives the cap
   expect(report.failures.map((f) => f.n)).toEqual([5000]);
   expect(report.omitted).toBe(4900);
   expect(report.next_after).toBe(5000);
-  expect(report.totals.compressed).toBe(4999);
+  expect(report.totals.compressed).toBe(2500);
+  expect(report.totals.skipped).toBe(2499);
   expect(report.totals.failed).toBe(1);
   expect(report.totals.images).toBe(5000);
   expect(jobs.report(job, 4950).omitted).toBe(0);
@@ -159,39 +165,58 @@ test("wait returns at the deadline while the job carries on", async () => {
   nth(started, 0).done.resolve();
 });
 
-test("wait resolves when the job ends, and leaves no listener behind", async () => {
-  const { jobs, clock, started } = harness();
-  const job = jobs.submit("a", false);
-  await tick();
-  const ac = new AbortController();
-  let changes = 0;
-  const waiting = jobs.wait(job, clock.t + 60_000, ac.signal);
-  nth(started, 0).done.resolve();
-  await waiting;
-  expect(job.status).toBe("done");
-  // a listener added after proves removal by counting calls on a probe
-  const off = job.onChange(() => changes++);
-  job.warn("x");
-  expect(changes).toBe(1);
-  off();
-  job.warn("y");
-  expect(changes).toBe(1);
-  // already ended or past deadline: resolves at once
-  await jobs.wait(job, clock.t + 60_000);
-});
+/** Runs `body` while counting clearTimeout calls and the signal's removeEventListener calls. */
+async function watchCleanup(
+  signal: AbortSignal,
+  body: () => Promise<void>,
+): Promise<{ cleared: number; removed: string[] }> {
+  const removed: string[] = [];
+  const originalRemove = signal.removeEventListener.bind(signal);
+  signal.removeEventListener = ((...args: Parameters<typeof originalRemove>) => {
+    removed.push(args[0]);
+    return originalRemove(...args);
+  }) as typeof signal.removeEventListener;
+  let cleared = 0;
+  const originalClear = globalThis.clearTimeout;
+  globalThis.clearTimeout = ((...args: Parameters<typeof originalClear>) => {
+    cleared++;
+    return originalClear(...args);
+  }) as typeof clearTimeout;
+  try {
+    await body();
+  } finally {
+    globalThis.clearTimeout = originalClear;
+  }
+  return { cleared, removed };
+}
 
-test("wait removes its onChange listener when the deadline passes", async () => {
-  const { jobs, clock, started } = harness();
-  const job = jobs.submit("a", false);
-  await tick();
-  const seen: number[] = [];
-  const waiting = jobs.wait(job, clock.t + 1, undefined, (d) => seen.push(d));
-  clock.t += 5;
-  await waiting;
-  job.add(result());
-  expect(seen).toEqual([]);
-  nth(started, 0).done.resolve();
-});
+test.each(["job ends", "deadline passes", "signal aborts"])(
+  "wait leaves no timer or listener behind when the %s",
+  async (how) => {
+    const { jobs, clock, started } = harness();
+    const job = jobs.submit("a", false);
+    await tick();
+    const ac = new AbortController();
+    const seen: number[] = [];
+    const { cleared, removed } = await watchCleanup(ac.signal, async () => {
+      const waiting = jobs.wait(job, clock.t + 2, ac.signal, (d) => seen.push(d));
+      job.add(result());
+      expect(seen).toEqual([1]);
+      if (how === "job ends") nth(started, 0).done.resolve();
+      else if (how === "deadline passes") clock.t += 200;
+      else ac.abort();
+      // the deadline case waits for the real 2 ms timer
+      await waiting;
+    });
+    expect(cleared).toBeGreaterThanOrEqual(1);
+    expect(removed).toContain("abort");
+    // the onChange listener is gone: later entries don't reach onProgress
+    job.add(result());
+    job.add(result());
+    expect(seen).toEqual([1]);
+    nth(started, 0).done.resolve();
+  },
+);
 
 test("an aborted wait doesn't stop the job", async () => {
   const { jobs, clock, started } = harness();
@@ -241,7 +266,12 @@ test("stop: the running job's stopSignal aborts and it ends 'stopped'; a queued 
   await tick();
   expect(jobs.stop(c.id)).toBe(c);
   expect(c.status).toBe("done");
-  expect(() => jobs.stop("nope")).toThrow(ToolError);
+  try {
+    jobs.stop("nope");
+    throw new Error("should throw");
+  } catch (err) {
+    expect((err as ToolError).code).toBe("unknown-job");
+  }
 });
 
 test("a runner's ToolError fails the job and the report carries it", async () => {
@@ -277,6 +307,7 @@ test("setStopped is reported", async () => {
   a.setStopped({ reason: "monthly-limit", notProcessed: 7 });
   nth(started, 0).done.resolve();
   await tick();
+  expect(a.status).toBe("stopped");
   expect(jobs.report(a, 0).stopped).toEqual({ reason: "monthly-limit", notProcessed: 7 });
 });
 
@@ -303,11 +334,15 @@ test("queue-full past maxQueued; unknown-job for a made-up id; expired after kee
     expect((err as ToolError).message).toContain("restart");
     expect((err as ToolError).message).toContain("dry_run: true");
   }
+  // the job ends 1,000 ms after it was submitted: its age counts from the end
+  clock.t += 1000;
   nth(started, 0).done.resolve();
   await tick();
-  clock.t += DEFAULT_LIMITS.keepFinishedMs - 1;
+  // keepFinishedMs after the submit is still inside keepFinishedMs of the end
+  clock.t += DEFAULT_LIMITS.keepFinishedMs - 1000;
   expect(jobs.get(a.id)).toBe(a);
-  clock.t += 2;
+  // keepFinishedMs and a bit after the end, it's gone
+  clock.t += 1001;
   expect(() => jobs.get(a.id)).toThrow(ToolError);
   // running and queued jobs never expire
   clock.t += 10 * DEFAULT_LIMITS.keepFinishedMs;
@@ -316,7 +351,15 @@ test("queue-full past maxQueued; unknown-job for a made-up id; expired after kee
 
 test("an empty record has no latest job", () => {
   const { jobs } = harness();
-  expect(() => jobs.get()).toThrow(ToolError);
+  try {
+    jobs.get();
+    throw new Error("should throw");
+  } catch (err) {
+    expect((err as ToolError).code).toBe("unknown-job");
+    expect((err as ToolError).message).toContain("no job yet");
+    expect((err as ToolError).message).toContain("tinify_compress");
+    expect((err as ToolError).message).not.toContain("restart");
+  }
 });
 
 test("the oldest finished jobs beyond maxJobs are dropped", async () => {
@@ -347,6 +390,7 @@ test("shutdown aborts the running job's shutdownSignal and ends queued jobs", as
   nth(started, 0).done.resolve();
   await down;
   expect(started.length).toBe(1);
+  expect(a.status).toBe("stopped");
 });
 
 test("shutdown gives up after graceMs on a stuck runner", async () => {
@@ -383,4 +427,59 @@ test("totals: bytes and estimated compressions add up from results; unchanged co
     estimated_compressions: 6,
     compressions_this_month: 42,
   });
+});
+
+test("a runner that throws synchronously fails its job and doesn't jam the queue", async () => {
+  const clock = { t: 0 };
+  const seen: string[] = [];
+  const jobs = new Jobs<string>(
+    (_job, params) => {
+      seen.push(params);
+      if (params === "bad") throw new Error("sync boom");
+      return Promise.resolve();
+    },
+    DEFAULT_LIMITS,
+    () => clock.t,
+  );
+  const bad = jobs.submit("bad", false);
+  const good = jobs.submit("good", false);
+  await tick();
+  expect(bad.status).toBe("failed");
+  expect(jobs.report(bad, 0).error).toEqual({ code: "internal", message: "sync boom" });
+  expect(good.status).toBe("done");
+  expect(seen).toEqual(["bad", "good"]);
+  await jobs.shutdown(50);
+});
+
+test("a stopped queued job's params are released", async () => {
+  const { jobs, started, clock } = harness({ ...DEFAULT_LIMITS, keepFinishedMs: 10 });
+  jobs.submit("a", false);
+  const b = jobs.submit("b", false);
+  const c = jobs.submit("c", false);
+  await tick();
+  const held = () => (Reflect.get(jobs, "params") as Map<unknown, unknown>).size;
+  expect(held()).toBe(2);
+  jobs.stop(b.id);
+  expect(held()).toBe(1);
+  const down = jobs.shutdown(1000);
+  expect(c.status).toBe("stopped");
+  expect(held()).toBe(0);
+  clock.t += 100;
+  expect(() => jobs.get(b.id)).toThrow(ToolError);
+  nth(started, 0).done.resolve();
+  await down;
+});
+
+test("warnings are capped at 20 with a count of the rest", async () => {
+  const { jobs } = harness();
+  const job = jobs.submit("a", false);
+  await tick();
+  for (let i = 1; i <= 25; i++) job.warn(`w${i}`);
+  const report = jobs.report(job, 0);
+  expect(report.warnings.length).toBe(21);
+  expect(report.warnings[0]).toBe("w1");
+  expect(report.warnings[19]).toBe("w20");
+  expect(report.warnings[20]).toBe("…and 5 more warnings");
+  job.warn("w26");
+  expect(jobs.report(job, 0).warnings[20]).toBe("…and 6 more warnings");
 });
