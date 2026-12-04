@@ -8,6 +8,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync as fsRealpath,
+  renameSync,
   rmSync as fsRm,
   statSync,
   symlinkSync,
@@ -2313,6 +2314,40 @@ describe("safeWrites", () => {
       expect(summary.failures).toEqual([{ path: link, message: CHANGED }]);
       expect(readFileSync(first.filePath)).toEqual(Buffer.alloc(5000, 7));
       expect(readFileSync(second.filePath)).toEqual(Buffer.alloc(5000, 7));
+    },
+  );
+
+  describe.skipIf(IS_WINDOWS)(
+    "swapped for a symlink after the check, while the record is written",
+    () => {
+      test.each(["the original", "its folder"])(
+        "%s: the write goes to the original checked, never to the symlink's target",
+        async (what) => {
+          const photo = image("in/photo.png");
+          // The same name, so that a swapped folder leads to it.
+          const outside = image("outside/photo.png", 8);
+          const moved = what === "the original" ? `${photo.filePath}.moved` : join(dir, "in.moved");
+          const rec = await record();
+          const add = rec.add.bind(rec);
+          spyOn(rec, "add").mockImplementation(async (...args) => {
+            if (what === "the original") {
+              renameSync(photo.filePath, moved);
+              symlinkSync(outside.filePath, photo.filePath);
+            } else {
+              renameSync(join(dir, "in"), moved);
+              symlinkSync(join(dir, "outside"), join(dir, "in"));
+            }
+            return add(...args);
+          });
+          const summary = await compressFiles([photo], safeOpts({ record: rec }));
+          expect(readFileSync(outside.filePath)).toEqual(Buffer.alloc(5000, 8));
+          // The file checked is the one written: it was moved, and has the result.
+          const original = what === "the original" ? moved : join(moved, "photo.png");
+          expect(readFileSync(original)).toEqual(Buffer.from(compressedBytes));
+          expect(summary.failures).toEqual([]);
+          expect(summary.results).toHaveLength(1);
+        },
+      );
     },
   );
 

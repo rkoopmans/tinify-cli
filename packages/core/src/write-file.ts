@@ -33,6 +33,53 @@ export async function writeInPlace(path: string, data: Uint8Array): Promise<void
   await handle.close();
 }
 
+/** An existing file opened once by openInPlace, to be checked and then replaced. */
+export interface InPlaceFile {
+  /** The whole file, read from its start. */
+  read(): Promise<Buffer>;
+  /**
+   * Like writeInPlace, through this open file: whatever its path leads to by now, the
+   * file read is the file written. Any error is a PartialWriteError.
+   */
+  replace(data: Uint8Array): Promise<void>;
+  close(): Promise<void>;
+}
+
+/**
+ * Opens the existing file `path` for reading and then replacing, so that what is checked
+ * is what is written, with nothing resolving the path in between. A symlink as `path`'s
+ * last part is refused (ELOOP; EMLINK on some BSDs) where the platform allows it
+ * (O_NOFOLLOW, which Windows lacks). Like writeInPlace, the file keeps its inode,
+ * permissions, owner and hard links. An error from opening propagates unchanged.
+ */
+export async function openInPlace(path: string): Promise<InPlaceFile> {
+  const handle = await open(path, constants.O_RDWR | (constants.O_NOFOLLOW ?? 0));
+  return {
+    // Opened just now, and nothing read or written yet: readFile starts at offset 0.
+    read: () => handle.readFile(),
+    async replace(data) {
+      try {
+        // At explicit offsets: after the read, the file position is at its end.
+        let written = 0;
+        while (written < data.length) {
+          const { bytesWritten } = await handle.write(
+            data,
+            written,
+            data.length - written,
+            written,
+          );
+          written += bytesWritten;
+        }
+        await handle.truncate(data.length);
+        await handle.sync();
+      } catch (err) {
+        throw new PartialWriteError(err as Error);
+      }
+    },
+    close: () => handle.close(),
+  };
+}
+
 /**
  * Creates `path` with `data`, failing with OutputExistsError if it exists. If the
  * write fails, the partial file is removed. `mode` is the new file's permission bits

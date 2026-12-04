@@ -19,6 +19,7 @@ import { join } from "node:path";
 import { FolderNotWritableError, OutputExistsError, PartialWriteError } from "../src/errors";
 import {
   checkFolderWritable,
+  openInPlace,
   writeAll,
   writeFileAtomic,
   writeInPlace,
@@ -267,6 +268,74 @@ describe("writeInPlace", () => {
     } finally {
       open.mockRestore();
     }
+  });
+});
+
+describe("openInPlace", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = tempDir();
+  });
+  afterEach(() => cleanDir(dir));
+
+  test("reads the file, then replaces it in the same inode, shorter or longer", async () => {
+    const a = join(dir, "a.png");
+    const b = join(dir, "b.png");
+    writeFileSync(a, "old-old-old");
+    linkSync(a, b);
+    const inoBefore = statSync(a).ino;
+    const file = await openInPlace(a);
+    try {
+      expect((await file.read()).toString()).toBe("old-old-old");
+      await file.replace(Buffer.from("new"));
+    } finally {
+      await file.close();
+    }
+    expect(readFileSync(a, "utf-8")).toBe("new");
+    expect(readFileSync(b, "utf-8")).toBe("new");
+    expect(statSync(a).ino).toBe(inoBefore);
+    const again = await openInPlace(a);
+    await again.replace(Buffer.from("much longer result"));
+    await again.close();
+    expect(readFileSync(a, "utf-8")).toBe("much longer result");
+  });
+
+  test.skipIf(IS_WINDOWS)(
+    "writes to the file opened, wherever its path leads by then",
+    async () => {
+      const a = join(dir, "a.png");
+      const other = join(dir, "other.png");
+      writeFileSync(a, "old");
+      writeFileSync(other, "theirs");
+      const file = await openInPlace(a);
+      fs.renameSync(a, join(dir, "moved.png"));
+      symlinkSync(other, a);
+      await file.replace(Buffer.from("new"));
+      await file.close();
+      expect(readFileSync(join(dir, "moved.png"), "utf-8")).toBe("new");
+      expect(readFileSync(other, "utf-8")).toBe("theirs");
+    },
+  );
+
+  test.skipIf(IS_WINDOWS)("a symlink is refused (ELOOP), its target untouched", async () => {
+    const target = join(dir, "real.png");
+    const link = join(dir, "link.png");
+    writeFileSync(target, "old");
+    symlinkSync(target, link, "file");
+    await expect(openInPlace(link)).rejects.toMatchObject({ code: "ELOOP" });
+    expect(readFileSync(target, "utf-8")).toBe("old");
+  });
+
+  test("a failed write is a PartialWriteError with the errno code", async () => {
+    const a = join(dir, "a.png");
+    writeFileSync(a, "old");
+    const file = await openInPlace(a);
+    // A handle closed under it: the write fails after the open.
+    await file.close();
+    const err = await file.replace(Buffer.from("x")).catch((e) => e);
+    expect(err).toBeInstanceOf(PartialWriteError);
+    expect(err.message).toStartWith("the write failed partway, so the image may be damaged (");
+    expect(readFileSync(a, "utf-8")).toBe("old");
   });
 });
 

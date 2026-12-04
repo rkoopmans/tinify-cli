@@ -38,6 +38,8 @@ import { type S3Credentials, s3Credentials } from "./s3";
 import {
   checkFileWritable,
   checkFolderWritable,
+  type InPlaceFile,
+  openInPlace,
   writeInPlace,
   writeNew,
   writeNewWhole,
@@ -88,9 +90,10 @@ export interface CompressOptions {
    * For callers other processes may write alongside. Each image is uploaded from the
    * bytes read once beforehand, not from a second read of the path. An original is
    * replaced only if, under `lock`, it is still those bytes at the same real path, or
-   * ChangedWhileCompressingError. A file with a `realPath` is uploaded only if its path
-   * still leads there, or ChangedSinceFoundError. New files are written whole, so a failed
-   * write leaves no file. Without it, none of this is done.
+   * ChangedWhileCompressingError; the file checked is opened once, and written through.
+   * A file with a `realPath` is uploaded only if its path still leads there, or
+   * ChangedSinceFoundError. New files are written whole, so a failed write leaves no
+   * file. Without it, none of this is done.
    */
   safeWrites?: SafeWrites;
 }
@@ -358,6 +361,12 @@ function ignoreMissing(err: NodeJS.ErrnoException): undefined {
   if (err.code === "ENOENT") return undefined;
   throw err;
 }
+
+/**
+ * Opening an original to replace it under the lock: gone (ENOENT), or a symlink by now
+ * (ELOOP; EMLINK on some BSDs). Either way it changed while compressing.
+ */
+const CHANGED_AT_OPEN = new Set(["ENOENT", "ELOOP", "EMLINK"]);
 
 /** Local write errors that every remaining result would hit too. */
 const SHARED_WRITE_ERRORS = new Set(["ENOSPC", "EDQUOT"]);
@@ -647,17 +656,26 @@ async function compressFile(
     safeWrites && destination === "in-place" && !unchanged
       ? await safeWrites.lock(realBefore)
       : undefined;
+  // The original, opened once under the lock: what is checked is what is written.
+  let inPlace: InPlaceFile | undefined;
   try {
-    if (release && original) {
-      // Under the lock, the original must still be what was uploaded, where it was.
-      // One that is gone counts as changed. What is read is what is written below, by
-      // its real path: a name retargeted after this check can't redirect the write.
-      const [now, nowReal] = await Promise.all([readFile(realBefore), realPath(outputPath)]).catch(
-        (err) => {
-          if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
-          throw err;
-        },
-      );
+    if (release) {
+      // Under the lock, the original must still be what was uploaded, where it was. It is
+      // opened by its real path, then read through the open file, and the write below goes
+      // through that same file: nothing resolves its path again, so the original or a
+      // folder above it swapped for a symlink after the check (while the record is
+      // written, say) can't redirect the write. One that is gone, or is a symlink by now,
+      // counts as changed.
+      inPlace = await openInPlace(realBefore).catch((err) => {
+        if (CHANGED_AT_OPEN.has((err as NodeJS.ErrnoException).code ?? "")) return undefined;
+        throw err;
+      });
+      const [now, nowReal] = inPlace
+        ? await Promise.all([inPlace.read(), realPath(outputPath)]).catch((err) => {
+            if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
+            throw err;
+          })
+        : [];
       if (!now || nowReal !== realBefore || sha256(now) !== hash)
         throw new ChangedWhileCompressingError();
     }
@@ -690,9 +708,13 @@ async function compressFile(
       };
     }
     await record?.add(sha256(data), settings);
-    if (destination === "in-place") await writeInPlace(release ? realBefore : outputPath, data);
+    if (inPlace) await inPlace.replace(data);
+    else if (destination === "in-place") await writeInPlace(outputPath, data);
     else await writeNewFile(outputPath, data, inputMode);
   } finally {
+    // Closed before the lock is released. The write was fsynced: a failing close
+    // changes nothing.
+    await inPlace?.close().catch(() => {});
     // Best effort: a failing release must not change the outcome. A lock left behind
     // is taken over once this process is gone, or after 10 minutes.
     await release?.().catch(() => {});
