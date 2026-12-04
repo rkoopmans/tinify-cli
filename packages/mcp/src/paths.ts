@@ -28,7 +28,8 @@ export function fullPath(
   const windows = platform === "win32";
   const path = windows ? win32 : posix;
   if (value === "~" || value.startsWith("~/") || (windows && value.startsWith("~\\"))) {
-    return path.resolve(home, value.slice(2));
+    // join, not resolve: resolve would start over at a second slash (~//photos).
+    return path.join(home, value.slice(1));
   }
   if (windows ? isFullWindowsPath(value) : path.isAbsolute(value)) return path.resolve(value);
   throw new ToolError("relative-path", `${param} must be a full path, got: ${value}`);

@@ -9,6 +9,8 @@ const IS_WINDOWS = process.platform === "win32";
 test("~ and ~/photos expand under home", () => {
   expect(fullPath("~", "paths", "/home/u")).toBe(resolve("/home/u"));
   expect(fullPath("~/photos", "paths", "/home/u")).toBe(resolve("/home/u/photos"));
+  // A shell reads a doubled slash as one.
+  expect(fullPath("~//photos", "paths", "/home/u")).toBe(resolve("/home/u/photos"));
 });
 
 test("an absolute path is returned resolved", () => {
@@ -41,6 +43,7 @@ test("Windows rules, on any platform: a drive letter or UNC root is full", () =>
   expect(w("~")).toBe("C:\\Users\\u");
   expect(w("~\\x")).toBe("C:\\Users\\u\\x");
   expect(w("~/x")).toBe("C:\\Users\\u\\x");
+  expect(w("~\\\\x")).toBe("C:\\Users\\u\\x");
   expect(w("\\\\server\\share\\a.png")).toBe("\\\\server\\share\\a.png");
   expect(w("//server/share/a.png")).toBe("\\\\server\\share\\a.png");
 });
