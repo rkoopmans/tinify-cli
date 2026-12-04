@@ -1,14 +1,22 @@
-import { afterEach, beforeEach, expect, mock, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, mock, test } from "bun:test";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { isAbsolute, join } from "node:path";
 
 import { compressFiles } from "@tinify/core/compress";
 import { CliError } from "@tinify/core/errors";
-import { resolveFiles } from "@tinify/core/files";
+import { resolveFiles, showFullPaths } from "@tinify/core/files";
 import { lockFiles } from "@tinify/core/lock";
 import { CompressedRecord } from "@tinify/core/record";
 
-import { cleanDir, IS_WINDOWS, makeTinifyMock, tempDir } from "../../core/tests/helpers";
+import { cleanDir, IS_ROOT, IS_WINDOWS, makeTinifyMock, tempDir } from "../../core/tests/helpers";
 
 const tinifyMock = makeTinifyMock();
 mock.module("tinify", () => tinifyMock);
@@ -20,6 +28,9 @@ import type { JobReport } from "../src/jobs";
 import { summaryText } from "../src/results";
 import { compressJobRunner } from "../src/run-job";
 import type { RunJobDeps } from "../src/run-job";
+
+beforeAll(() => showFullPaths());
+afterAll(() => showFullPaths(false));
 
 let dir: string;
 let lockDir: string;
@@ -263,3 +274,27 @@ test("two jobs in a row: the key is read again and the record reloaded for each"
   expect(loadRecord).toHaveBeenCalledTimes(2);
   expect(existsSync(join(dir, "a.png"))).toBe(true);
 });
+
+test.skipIf(IS_WINDOWS || IS_ROOT)(
+  "working in the images' own folder: warnings and the text still carry full paths",
+  async () => {
+    const locked = join(dir, "locked");
+    mkdirSync(locked);
+    chmodSync(locked, 0o000);
+    const before = process.cwd();
+    try {
+      process.chdir(dir);
+      // No image is left, so the warning about the unreadable folder is all there is.
+      const report = await run("tinify_compress", {
+        paths: [locked],
+        output_dir: join(dir, "out"),
+      });
+      expect(report.error?.code).toBe("no-images");
+      expect(report.warnings.join("\n")).toContain(locked);
+      expect(summaryText(report)).toContain(locked);
+    } finally {
+      process.chdir(before);
+      chmodSync(locked, 0o700);
+    }
+  },
+);
