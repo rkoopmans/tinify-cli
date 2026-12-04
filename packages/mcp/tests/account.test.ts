@@ -187,3 +187,28 @@ test("it never touches the tinify client", async () => {
   await checkAccount(deps(() => reply(400, "1")));
   expect(tinify.key).toBe(before);
 });
+
+test.each(["http://api.example.test", "ftp://api.example.test", "not a url"])(
+  "an endpoint that isn't https (%p): an error naming TINIFY_API_ENDPOINT, and no request",
+  async (endpoint) => {
+    let requests = 0;
+    const result = await checkAccount(
+      deps(
+        () => {
+          requests++;
+          return reply(400, "1");
+        },
+        { endpoint },
+      ),
+    );
+    expect(requests).toBe(0);
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toEqual({
+      error: {
+        code: "internal",
+        message: `TINIFY_API_ENDPOINT must be an https:// URL, got: ${endpoint}`,
+      },
+    });
+    expect(JSON.stringify(result)).not.toContain(KEY);
+  },
+);

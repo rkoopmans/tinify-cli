@@ -1,7 +1,8 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { configFile, type KeySource } from "@tinify/core/config";
+import { setApiEndpoint } from "@tinify/core/endpoint";
 
-import { fromCoreError } from "./errors";
+import { fromCoreError, ToolError } from "./errors";
 import { errorResult } from "./results";
 
 export interface AccountReport {
@@ -44,6 +45,14 @@ function report(r: AccountReport): CallToolResult {
  * client, so it neither waits for a job nor changes the key a job is using.
  */
 export async function checkAccount(deps: AccountDeps): Promise<CallToolResult> {
+  // The key goes out as Basic authentication, so never without TLS: an endpoint that
+  // isn't https is refused as the compress tools refuse it, by core's check (here on a
+  // stand-in client), before the key is even read.
+  try {
+    setApiEndpoint(deps.endpoint, { API_ENDPOINT: "" });
+  } catch (err) {
+    return errorResult(new ToolError("internal", (err as Error).message));
+  }
   let found: Awaited<ReturnType<AccountDeps["findKey"]>>;
   try {
     found = await deps.findKey();
