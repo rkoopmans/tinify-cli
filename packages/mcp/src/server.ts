@@ -205,13 +205,7 @@ export function createServer(deps: ServerDeps): McpServer {
       description: text.account,
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
-    async () => {
-      try {
-        return await deps.account();
-      } catch (err) {
-        return errorResult(err);
-      }
-    },
+    safe(() => deps.account()),
   );
 
   return server;

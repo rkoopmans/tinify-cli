@@ -2,7 +2,7 @@ import { join } from "node:path";
 
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { compressFiles } from "@tinify/core/compress";
-import { configDir, getApiKey } from "@tinify/core/config";
+import { configDir, findApiKey, getApiKey } from "@tinify/core/config";
 import { resolveFiles, showFullPaths } from "@tinify/core/files";
 import { validateKey } from "@tinify/core/key";
 import { lockFiles } from "@tinify/core/lock";
@@ -10,10 +10,9 @@ import { loadRecord } from "@tinify/core/record";
 import tinify from "tinify";
 
 import pkg from "../package.json";
+import { checkAccount } from "./account";
 import type { CompressParams } from "./args";
-import { ToolError } from "./errors";
 import { DEFAULT_LIMITS, Jobs } from "./jobs";
-import { errorResult } from "./results";
 import { compressJobRunner } from "./run-job";
 import { createServer } from "./server";
 import { settings } from "./settings";
@@ -48,9 +47,13 @@ const jobs = new Jobs<CompressParams>(
   }),
   DEFAULT_LIMITS,
 );
-// Replaced by the real tool in the next change.
-const account = async () =>
-  errorResult(new ToolError("internal", "tinify_account isn't available yet"));
+const account = () =>
+  checkAccount({
+    fetch,
+    endpoint: process.env.TINIFY_API_ENDPOINT || "https://api.tinify.com",
+    userAgent: `TinifyMCP/${pkg.version}`,
+    findKey: () => findApiKey(),
+  });
 
 const server = createServer({ jobs, account, waitMs, version: pkg.version });
 await server.connect(new StdioServerTransport());
