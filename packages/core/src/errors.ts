@@ -79,10 +79,13 @@ export class OutputIsItselfError extends Error {
   }
 }
 
-/** Two inputs would write the same result. The second fails. `owner` is the first input's full path. */
+/**
+ * Two inputs would write the same result. The second fails. `output` is the result's
+ * full path; `owner` is the first input's full path.
+ */
 export class OutputCollisionError extends Error {
   constructor(
-    output: string,
+    readonly output: string,
     readonly owner: string,
   ) {
     super(
