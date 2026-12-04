@@ -58,6 +58,12 @@ export const DEFAULT_LIMITS: JobLimits = {
 
 const MAX_WARNINGS = 20;
 
+/**
+ * How long a shutdown waits for the running job's writes. The SDK's client kills a server
+ * (SIGKILL) 4 seconds after closing its input; a write cut off by that may damage an image.
+ */
+export const SHUTDOWN_GRACE_MS = 3500;
+
 type Entry = NewEntry & { n: number };
 
 export class Job {
@@ -322,7 +328,7 @@ export class Jobs<P> {
     return report;
   }
 
-  async shutdown(graceMs = 1500): Promise<void> {
+  async shutdown(graceMs = SHUTDOWN_GRACE_MS): Promise<void> {
     this.closing = true;
     for (const job of this.jobs) {
       if (job.status !== "queued") continue;

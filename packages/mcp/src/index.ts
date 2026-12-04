@@ -12,7 +12,7 @@ import tinify from "tinify";
 import pkg from "../package.json";
 import { checkAccount } from "./account";
 import type { CompressParams } from "./args";
-import { DEFAULT_LIMITS, Jobs } from "./jobs";
+import { DEFAULT_LIMITS, Jobs, SHUTDOWN_GRACE_MS } from "./jobs";
 import { compressJobRunner } from "./run-job";
 import { createServer } from "./server";
 import { dropUnfilledKey, settings } from "./settings";
@@ -63,15 +63,17 @@ const transport = new StdioServerTransport();
 // Ends the server once, at the first of these: the app closing the server's input (the
 // SDK's transport doesn't report that), the connection breaking, or a signal to stop.
 // Then no new upload or write starts, writes under way finish, and uploads still in
-// flight are abandoned. The SDK's client terminates a server 2 seconds after closing its
-// input, so the jobs get 1.5. A line the transport can't parse, which it reports through
-// onerror, isn't a broken connection: the SDK skips it and the server carries on.
+// flight are abandoned. The SDK's client sends SIGTERM 2 seconds after closing the
+// server's input, which only lands here again, and SIGKILL 2 seconds after that, which
+// would cut a write off. So writes get 3.5 seconds, just under the SIGKILL. A line the
+// transport can't parse, which it reports through onerror, isn't a broken connection:
+// the SDK skips it and the server carries on.
 let stopping = false;
 function shutdown(): void {
   if (stopping) return;
   stopping = true;
   jobs
-    .shutdown(1500)
+    .shutdown(SHUTDOWN_GRACE_MS)
     .catch((err: unknown) => console.error(err))
     .finally(() => process.exit(0));
 }

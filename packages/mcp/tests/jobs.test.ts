@@ -403,6 +403,17 @@ test("shutdown gives up after graceMs on a stuck runner", async () => {
   await new Jobs<string>(async () => {}).shutdown();
 });
 
+test("by default a shutdown waits 3.5 s for the running job, under the SDK client's SIGKILL at 4 s", async () => {
+  const { jobs } = harness();
+  jobs.submit("a", false);
+  await tick();
+  const t0 = Date.now();
+  await jobs.shutdown();
+  const waited = Date.now() - t0;
+  expect(waited).toBeGreaterThanOrEqual(3400);
+  expect(waited).toBeLessThan(4000);
+});
+
 test("totals: bytes and estimated compressions add up from results; unchanged counted apart", async () => {
   const { jobs } = harness();
   const job = jobs.submit("a", false);
