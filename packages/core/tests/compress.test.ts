@@ -7,7 +7,6 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
-  realpathSync as fsRealpath,
   renameSync,
   rmSync as fsRm,
   statSync,
@@ -34,7 +33,7 @@ mock.module("tinify", () => tinifyMock);
 
 import { type CompressOptions, compressFiles, type UI } from "../src/compress";
 import { CliError } from "../src/errors";
-import { resolveFiles } from "../src/files";
+import { realPath, resolveFiles } from "../src/files";
 import { lockFiles } from "../src/lock";
 import { parseOutputTarget } from "../src/output";
 import { loadRecord, sha256 } from "../src/record";
@@ -2229,9 +2228,10 @@ function spyOpens() {
 }
 
 /** Runs `during` when the file at `path` is read, by its real path, then reads it. */
-function duringRead(path: string, during: () => void | Promise<void>) {
+async function duringRead(path: string, during: () => void | Promise<void>) {
   const realReadFile = fsp.readFile;
-  const real = fsRealpath(path);
+  // Found as core finds it: on Windows that also expands a short name (RUNNER~1).
+  const real = await realPath(path);
   return spyOn(fsp, "readFile").mockImplementation((async (
     ...args: Parameters<typeof realReadFile>
   ) => {
@@ -2397,7 +2397,7 @@ describe("safeWrites", () => {
     async (_, option, message) => {
       const photo = image("photo.png");
       const stop = new AbortController();
-      const read = duringRead(photo.filePath, () => stop.abort());
+      const read = await duringRead(photo.filePath, () => stop.abort());
       try {
         const summary = await compressFiles([photo], safeOpts({ [option]: stop.signal }));
         expect(summary.failures).toEqual([{ path: photo.filePath, message }]);
@@ -2412,7 +2412,7 @@ describe("safeWrites", () => {
 
   test("a deadline that passes while the original is read: no upload starts", async () => {
     const photo = image("photo.png");
-    const read = duringRead(photo.filePath, () => Bun.sleep(150));
+    const read = await duringRead(photo.filePath, () => Bun.sleep(150));
     try {
       const summary = await compressFiles([photo], safeOpts({ imageTimeoutMs: 30 }));
       expect(summary.failures.map((f) => f.message)).toEqual([
@@ -2460,7 +2460,7 @@ describe("safeWrites", () => {
     const release = mock(() => Promise.resolve());
     const lock = mock((_key: string) => Promise.resolve(release));
     await compressFiles([photo], opts({ safeWrites: { lock } }));
-    expect(lock).toHaveBeenCalledWith(fsRealpath(photo.filePath));
+    expect(lock).toHaveBeenCalledWith(await realPath(photo.filePath));
     expect(release).toHaveBeenCalledTimes(1);
     writeFileSync(photo.filePath, Buffer.alloc(5000, 7)); // big again, so it is replaced
     t.result.toBuffer.mockImplementation(async () => {

@@ -179,22 +179,26 @@ describe("lockFiles", () => {
     },
   );
 
-  test("a lock file that can't be read rejects instead of spinning", async () => {
-    const lock = lockFiles(dir, { retryMs: 5, giveUpMs: 100 });
-    mkdirSync(dir);
-    writeFileSync(lockPath(dir, "/a.png"), String(process.pid));
-    const readFile = spyOn(fsp, "readFile").mockImplementation((() =>
-      Promise.reject(
-        Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" }),
-      )) as unknown as typeof fsp.readFile);
-    try {
-      const err = await lock("/a.png").catch((e) => e);
-      expect(err.code).toBe("EACCES");
-      expect(readFile.mock.calls.length).toBeLessThan(5);
-    } finally {
-      readFile.mockRestore();
-    }
-  });
+  // On Windows an EACCES read, like EPERM, means the file is being deleted: it is retried.
+  test.each(IS_WINDOWS ? ["EISDIR"] : ["EACCES", "EISDIR"])(
+    "a lock file that can't be read (%s) rejects instead of spinning",
+    async (code) => {
+      const lock = lockFiles(dir, { retryMs: 5, giveUpMs: 100 });
+      mkdirSync(dir);
+      writeFileSync(lockPath(dir, "/a.png"), String(process.pid));
+      const readFile = spyOn(fsp, "readFile").mockImplementation((() =>
+        Promise.reject(
+          Object.assign(new Error(`${code}: can't read`), { code }),
+        )) as unknown as typeof fsp.readFile);
+      try {
+        const err = await lock("/a.png").catch((e) => e);
+        expect(err.code).toBe(code);
+        expect(readFile.mock.calls.length).toBeLessThan(5);
+      } finally {
+        readFile.mockRestore();
+      }
+    },
+  );
 
   test.each(["0", "99999999999", "-5", "12abc"])(
     "content %p isn't a pid: the lock is taken over once 5 s old",
