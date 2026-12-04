@@ -7,7 +7,7 @@
   "release-label": "autorelease: tagged:mcp",
   "draft": true,
   "force-tag-creation": true,
-  "bootstrap-sha": "8baf8b96bb6bd8f7002c5bae8a13c13b9f1dbcff",
+  "bootstrap-sha": "5722065491fa979c35d3ab94499ef65d52df8fab",
   "packages": {
     ".": {
       "component": "mcp",
