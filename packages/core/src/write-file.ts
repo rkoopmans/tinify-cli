@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { constants, writeSync } from "node:fs";
 import { access, chmod, link, mkdir, open, realpath, rename, rm, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
@@ -63,9 +63,12 @@ export async function writeNew(path: string, data: Uint8Array, mode?: number): P
  * file in the same folder, then hard-links it to `path` (which fails if `path` exists:
  * OutputExistsError) and deletes the temp file. The temp file is removed on every
  * failure. If `link` fails for any other reason, it falls back to writeNew.
+ *
+ * The temp file's name doesn't contain `path`'s: a name near the 255 bytes most file
+ * systems allow would be too long with more added to it.
  */
 export async function writeNewWhole(path: string, data: Uint8Array, mode?: number): Promise<void> {
-  const tmp = join(dirname(path), `.${basename(path)}.${randomUUID()}.tmp`);
+  const tmp = join(dirname(path), `.tinify-${randomBytes(8).toString("hex")}.tmp`);
   try {
     const handle = await open(tmp, "wx", mode);
     try {

@@ -355,6 +355,31 @@ describe("writeNewWhole", () => {
     expect(readdirSync(dir)).toEqual(["out.png"]);
   });
 
+  // Most file systems take names of up to 255 bytes. Either name, with 40-odd characters
+  // added for a temp file, would be over that.
+  test.each([
+    ["250 letters", `${"a".repeat(250)}.png`],
+    ["80 CJK characters", `${"画".repeat(80)}.png`],
+  ])("a name of %s is still written whole, through a temp file", async (_, name) => {
+    const p = join(dir, name);
+    const realOpen = fsp.open;
+    const opened: string[] = [];
+    const open = spyOn(fsp, "open").mockImplementation((async (
+      ...args: Parameters<typeof realOpen>
+    ) => {
+      opened.push(String(args[0]));
+      return realOpen(...args);
+    }) as typeof realOpen);
+    try {
+      await writeNewWhole(p, Buffer.from("data"));
+    } finally {
+      open.mockRestore();
+    }
+    expect(readFileSync(p, "utf-8")).toBe("data");
+    expect(opened).not.toContain(p);
+    expect(readdirSync(dir)).toEqual([name]);
+  });
+
   test("an existing file: OutputExistsError, the file kept, no temp file left", async () => {
     const p = join(dir, "out.png");
     writeFileSync(p, "keep me");
