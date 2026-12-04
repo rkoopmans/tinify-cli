@@ -1,0 +1,200 @@
+import { expect, test } from "bun:test";
+import { resolve } from "node:path";
+
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+
+import {
+  compressInPlaceShape,
+  compressParams,
+  compressShape,
+  statusShape,
+  stopShape,
+} from "../src/args";
+import { ToolError } from "../src/errors";
+
+function refusal(tool: "tinify_compress" | "tinify_compress_in_place", args: unknown): ToolError {
+  try {
+    compressParams(tool, args);
+  } catch (err) {
+    expect(err).toBeInstanceOf(ToolError);
+    return err as ToolError;
+  }
+  throw new Error("expected compressParams to throw");
+}
+
+test.each([
+  ["paths as a string", { paths: "/a.png", output_dir: "/out" }, "paths"],
+  ["empty paths", { paths: [], output_dir: "/out" }, "paths"],
+  ["relative path in paths", { paths: ["a.png"], output_dir: "/out" }, "paths"],
+  ["relative output_dir", { paths: ["/a.png"], output_dir: "out" }, "output_dir"],
+  ["no output_dir, no convert", { paths: ["/a.png"] }, "output_dir"],
+  ["best without output_dir", { paths: ["/a.png"], convert: "best" }, "output_dir"],
+  ["unknown convert", { paths: ["/a.png"], output_dir: "/o", convert: "gif" }, "convert"],
+  ["width 0", { paths: ["/a.png"], output_dir: "/o", resize: { width: 0 } }, "resize"],
+  ["fractional width", { paths: ["/a.png"], output_dir: "/o", resize: { width: 1.5 } }, "resize"],
+  ["empty resize", { paths: ["/a.png"], output_dir: "/o", resize: {} }, "resize"],
+  [
+    "scale with both",
+    { paths: ["/a.png"], output_dir: "/o", resize: { method: "scale", width: 1, height: 1 } },
+    "resize",
+  ],
+  [
+    "fit with one",
+    { paths: ["/a.png"], output_dir: "/o", resize: { method: "fit", width: 1 } },
+    "resize",
+  ],
+  [
+    "unknown method",
+    { paths: ["/a.png"], output_dir: "/o", resize: { method: "zoom", width: 1 } },
+    "resize.method",
+  ],
+])("tinify_compress refuses %s, naming %s", (_, args, param) => {
+  const err = refusal("tinify_compress", args);
+  expect(err.message.startsWith(param)).toBe(true);
+  expect(err.message).not.toContain("--");
+  expect(["relative-path", "invalid-arguments"]).toContain(err.code);
+});
+
+test("resize.width is named by its dotted path", () => {
+  const err = refusal("tinify_compress", {
+    paths: ["/a.png"],
+    output_dir: "/o",
+    resize: { width: 0 },
+  });
+  expect(err.code).toBe("invalid-arguments");
+  expect(err.message.startsWith("resize.width")).toBe(true);
+});
+
+test("a relative path has code relative-path", () => {
+  expect(refusal("tinify_compress", { paths: ["a.png"], output_dir: "/o" }).code).toBe(
+    "relative-path",
+  );
+});
+
+test("convert webp without output_dir is fine; defaults: include_hidden, recompress, dry_run false", () => {
+  for (const convert of ["webp", "avif", "jxl", "jpeg"] as const) {
+    const p = compressParams("tinify_compress", { paths: ["/a.png"], convert });
+    expect(p).toEqual({
+      tool: "tinify_compress",
+      paths: [resolve("/a.png")],
+      convert,
+      include_hidden: false,
+      recompress: false,
+      dry_run: false,
+    });
+  }
+});
+
+test("paths and output_dir become full paths", () => {
+  const p = compressParams("tinify_compress", {
+    paths: ["/a/b/../c.png", "~/x"],
+    output_dir: "~/out",
+    include_hidden: true,
+  });
+  expect(p.paths[0]).toBe(resolve("/a/c.png"));
+  expect(p.paths[1]).not.toContain("~");
+  expect(p.output_dir).not.toContain("~");
+  expect(p.include_hidden).toBe(true);
+});
+
+test("resize defaults: fit for two dimensions, scale for one", () => {
+  const base = { paths: ["/a.png"], output_dir: "/o" };
+  expect(
+    compressParams("tinify_compress", { ...base, resize: { width: 4, height: 3 } }).resize,
+  ).toEqual({
+    method: "fit",
+    width: 4,
+    height: 3,
+  });
+  expect(compressParams("tinify_compress", { ...base, resize: { width: 4 } }).resize).toEqual({
+    method: "scale",
+    width: 4,
+  });
+  expect(compressParams("tinify_compress", { ...base, resize: { height: 3 } }).resize).toEqual({
+    method: "scale",
+    height: 3,
+  });
+  expect(
+    compressParams("tinify_compress", {
+      ...base,
+      resize: { method: "cover", width: 4, height: 3 },
+    }).resize,
+  ).toEqual({ method: "cover", width: 4, height: 3 });
+});
+
+test("tinify_compress_in_place has no convert or output_dir", () => {
+  expect(Object.keys(compressInPlaceShape)).not.toContain("convert");
+  expect(Object.keys(compressInPlaceShape)).not.toContain("output_dir");
+  const p = compressParams("tinify_compress_in_place", {
+    paths: ["/a.png"],
+    convert: "webp",
+    output_dir: "/o",
+  });
+  expect(p).toEqual({
+    tool: "tinify_compress_in_place",
+    paths: [resolve("/a.png")],
+    include_hidden: false,
+    recompress: false,
+    dry_run: false,
+  });
+  const err = refusal("tinify_compress_in_place", { paths: [] });
+  expect(err.message.startsWith("paths")).toBe(true);
+});
+
+test("the shapes register with the SDK and list the expected properties", async () => {
+  const server = new McpServer({ name: "t", version: "0" });
+  const seen: string[][] = [];
+  server.registerTool("tinify_compress", { inputSchema: compressShape }, (args) => {
+    const paths: string[] = args.paths;
+    seen.push(paths);
+    return { content: [] };
+  });
+  server.registerTool("tinify_compress_in_place", { inputSchema: compressInPlaceShape }, (args) => {
+    const paths: string[] = args.paths;
+    seen.push(paths);
+    return { content: [] };
+  });
+  server.registerTool("tinify_status", { inputSchema: statusShape }, (args) => {
+    const after: number = args.after;
+    const id: string | undefined = args.job_id;
+    seen.push([String(after), String(id)]);
+    return { content: [] };
+  });
+  server.registerTool("tinify_stop", { inputSchema: stopShape }, (args) => {
+    const id: string = args.job_id;
+    seen.push([id]);
+    return { content: [] };
+  });
+
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "c", version: "0" });
+  await Promise.all([server.connect(a), client.connect(b)]);
+  const { tools } = await client.listTools();
+  const props = (name: string) =>
+    Object.keys(tools.find((t) => t.name === name)?.inputSchema.properties ?? {}).toSorted();
+  expect(props("tinify_compress")).toEqual(
+    [
+      "convert",
+      "dry_run",
+      "include_hidden",
+      "output_dir",
+      "paths",
+      "recompress",
+      "resize",
+    ].toSorted(),
+  );
+  expect(props("tinify_compress_in_place")).toEqual(
+    ["dry_run", "include_hidden", "paths", "recompress", "resize"].toSorted(),
+  );
+  expect(props("tinify_status")).toEqual(["after", "job_id"]);
+  expect(props("tinify_stop")).toEqual(["job_id"]);
+  expect(tools.find((t) => t.name === "tinify_stop")?.inputSchema.required).toEqual(["job_id"]);
+  for (const t of tools) {
+    for (const prop of Object.values(t.inputSchema.properties ?? {})) {
+      expect((prop as { description?: string }).description).toBeTruthy();
+    }
+  }
+  await client.close();
+});
