@@ -96,6 +96,11 @@ export function summaryText(report: JobReport): string {
   if (report.omitted > 0) {
     lines.push(`${report.omitted} more entries are not in this report.`);
   }
+  if (report.not_kept > 0) {
+    lines.push(
+      `${report.not_kept} more entries weren't kept: the job has too many, and keeps failures first. The totals count them all.`,
+    );
+  }
   if (report.warnings.length > 0) {
     lines.push("Warnings:");
     for (const w of report.warnings.slice(0, MAX_WARNINGS)) lines.push(`- ${clip(w)}`);

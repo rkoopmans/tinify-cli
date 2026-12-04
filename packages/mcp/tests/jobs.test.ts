@@ -5,6 +5,7 @@ import type { CompressResult } from "@tinify/core/compress";
 import { ToolError } from "../src/errors";
 import { DEFAULT_LIMITS, Jobs } from "../src/jobs";
 import type { Job, JobLimits, NewEntry } from "../src/jobs";
+import { summaryText } from "../src/results";
 
 interface Deferred {
   promise: Promise<void>;
@@ -148,6 +149,53 @@ test("5,000 entries: a report holds 100, omitted 4,900, totals count all 5,000",
   expect(report.totals.failed).toBe(1);
   expect(report.totals.images).toBe(5000);
   expect(jobs.report(job, 4950).omitted).toBe(0);
+});
+
+test("a job keeps at most maxEntries entries, failures first; the totals count them all", async () => {
+  const { jobs } = harness({ ...DEFAULT_LIMITS, maxEntries: 10, reportCap: 1000 });
+  const job = jobs.submit("a", false);
+  await tick();
+  job.setImageCount(20);
+  for (let i = 0; i < 12; i++) job.add(result());
+  for (let i = 0; i < 3; i++) job.add(failure(`/f${i}`));
+  for (let i = 0; i < 5; i++) job.add(result());
+  const report = jobs.report(job, 0);
+  // The failures, then the earliest of the rest.
+  expect(report.failures.map((e) => e.n)).toEqual([13, 14, 15]);
+  expect(report.results.map((e) => e.n)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+  expect(report.not_kept).toBe(10);
+  expect(report.omitted).toBe(0);
+  expect(report.next_after).toBe(20);
+  expect(report.totals).toMatchObject({ images: 20, compressed: 17, failed: 3, uploaded: 17 });
+  expect(summaryText(report)).toContain("10 more entries weren't kept");
+  // The cursor and the same report for the same `after` hold for the entries kept.
+  expect(jobs.report(job, 0)).toEqual(report);
+  const later = jobs.report(job, 5);
+  expect(later.results.map((e) => e.n)).toEqual([6, 7]);
+  expect(later.failures.map((e) => e.n)).toEqual([13, 14, 15]);
+  expect(later.not_kept).toBe(10);
+  const last = jobs.report(job, 15);
+  expect(last.results).toEqual([]);
+  expect(last.failures).toEqual([]);
+  expect(last.not_kept).toBe(5);
+  expect(jobs.report(job, 20).not_kept).toBe(0);
+});
+
+test("past maxEntries, failures alone are kept, the earliest first", async () => {
+  const { jobs } = harness({ ...DEFAULT_LIMITS, maxEntries: 3 });
+  const job = jobs.submit("a", false);
+  await tick();
+  job.add(result());
+  for (let i = 1; i <= 4; i++) job.add(failure(`/f${i}`));
+  const report = jobs.report(job, 0);
+  expect(report.results).toEqual([]);
+  expect(report.failures.map((e) => e.path)).toEqual(["/f1", "/f2", "/f3"]);
+  expect(report.not_kept).toBe(2);
+  expect(report.totals).toMatchObject({ compressed: 1, failed: 4 });
+});
+
+test("by default a job keeps 10,000 entries", () => {
+  expect(DEFAULT_LIMITS.maxEntries).toBe(10_000);
 });
 
 test("wait returns at the deadline while the job carries on", async () => {

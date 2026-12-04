@@ -28,6 +28,7 @@ function report(extra: Partial<JobReport> = {}): JobReport {
     totals,
     next_after: 0,
     omitted: 0,
+    not_kept: 0,
     ...extra,
   };
 }

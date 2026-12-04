@@ -46,6 +46,11 @@ export interface JobReport {
   next_after: number;
   /** Entries after the given `after` that this report leaves out (the cap). */
   omitted: number;
+  /**
+   * Entries after the given `after` that the job didn't keep: past `maxEntries`, they are
+   * in the totals only.
+   */
+  not_kept: number;
   error?: { code: ToolErrorCode; message: string };
 }
 
@@ -54,6 +59,11 @@ export interface JobLimits {
   maxQueued: number;
   keepFinishedMs: number;
   reportCap: number;
+  /**
+   * The most entries a job keeps, failures first: memory is bounded by the number of
+   * jobs, however many images each has. The rest are counted in the totals only.
+   */
+  maxEntries: number;
   /** The least time between two progress reports to a waiting call, in ms. */
   progressIntervalMs: number;
 }
@@ -62,6 +72,7 @@ export const DEFAULT_LIMITS: JobLimits = {
   maxQueued: 10,
   keepFinishedMs: 3_600_000,
   reportCap: 100,
+  maxEntries: 10_000,
   progressIntervalMs: 250,
 };
 
@@ -83,8 +94,11 @@ export class Job {
   costPerImage = 1;
   compressionsThisMonth: number | null = null;
 
-  /** @internal Read by Jobs for reports. */
-  readonly entries: Entry[] = [];
+  /**
+   * @internal The entries kept, read by Jobs for reports: the failures and the rest apart,
+   * each in entry order.
+   */
+  readonly kept: { failures: Entry[]; others: Entry[] } = { failures: [], others: [] };
   /** @internal */
   readonly warnings: string[] = [];
   /** @internal Warnings past the cap, counted but not kept. */
@@ -105,11 +119,14 @@ export class Job {
   private counts = { compressed: 0, unchanged: 0, skipped: 0, failed: 0 };
   private bytes = { before: 0, after: 0, estimated: 0 };
   private uploads = 0;
+  /** Entries added, kept or not: the latest entry's number. */
+  private added = 0;
   private readonly listeners = new Set<() => void>();
 
   constructor(
     readonly dryRun: boolean,
     private readonly now: () => number,
+    private readonly maxEntries = DEFAULT_LIMITS.maxEntries,
   ) {
     this.stopSignal = this.stopController.signal;
     this.shutdownSignal = this.shutdownController.signal;
@@ -119,9 +136,9 @@ export class Job {
     return this.state;
   }
 
-  /** How many entries have been added so far. */
+  /** How many entries have been added so far, kept or not. */
   get entryCount(): number {
-    return this.entries.length;
+    return this.added;
   }
 
   /** How many images the runner said the job has (0 until it says). */
@@ -134,7 +151,7 @@ export class Job {
   }
 
   add(entry: NewEntry): void {
-    this.entries.push({ ...entry, n: this.entries.length + 1 });
+    this.keep({ ...entry, n: ++this.added });
     if (entry.kind === "result") {
       const { input, output, unchanged } = entry.result;
       if (unchanged) this.counts.unchanged++;
@@ -155,6 +172,22 @@ export class Job {
       }
     }
     this.notify();
+  }
+
+  /**
+   * Keeps at most `maxEntries` entries. Past that, a failure takes the place of the
+   * latest other entry kept, so the entries kept are always the failures, then the
+   * earliest of the rest: what a report puts first. Past that too, the earliest
+   * failures stay. An entry not kept is in the totals only.
+   */
+  private keep(entry: Entry): void {
+    const { failures, others } = this.kept;
+    if (failures.length + others.length < this.maxEntries) {
+      (entry.kind === "failure" ? failures : others).push(entry);
+    } else if (entry.kind === "failure" && others.length > 0) {
+      others.pop();
+      failures.push(entry);
+    }
   }
 
   warn(message: string): void {
@@ -247,7 +280,7 @@ export class Jobs<P> {
         `${waiting} jobs are already waiting to run. Wait for them with tinify_status, or stop one with tinify_stop.`,
       );
     }
-    const job = new Job(dryRun, this.now);
+    const job = new Job(dryRun, this.now, this.limits.maxEntries);
     this.jobs.push(job);
     this.params.set(job, params);
     this.pump();
@@ -332,11 +365,8 @@ export class Jobs<P> {
   }
 
   report(job: Job, after: number): JobReport {
-    const fresh = job.entries.filter((e) => e.n > after);
-    const ordered = [
-      ...fresh.filter((e) => e.kind === "failure"),
-      ...fresh.filter((e) => e.kind !== "failure"),
-    ];
+    const fresh = (entries: Entry[]) => entries.filter((e) => e.n > after);
+    const ordered = [...fresh(job.kept.failures), ...fresh(job.kept.others)];
     const kept = ordered.slice(0, this.limits.reportCap);
     const report: JobReport = {
       job_id: job.id,
@@ -351,6 +381,8 @@ export class Jobs<P> {
       totals: job.totals(),
       next_after: job.entryCount,
       omitted: ordered.length - kept.length,
+      // Entries are numbered 1 to entryCount: those after `after` that aren't kept.
+      not_kept: Math.max(0, job.entryCount - after) - ordered.length,
     };
     if (job.dryRun) report.dryRun = true;
     for (const e of kept.toSorted((a, b) => a.n - b.n)) {
