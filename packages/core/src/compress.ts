@@ -536,10 +536,6 @@ async function compressFile(
     };
   }
 
-  const t0 = performance.now();
-  ui.verbose(`Uploading ${shown} (${formatBytes(input.size)})`);
-  job.uploading = true;
-  let source: ReturnType<typeof tinify.fromFile>;
   // Where the original really is, as of the bytes uploaded: what the lock is keyed by.
   let realBefore = filePath;
   if (safeWrites) {
@@ -552,8 +548,15 @@ async function compressFile(
     // check before replacing the original compares against exactly what was compressed.
     original ??= await readFile(realBefore);
     hash ??= sha256(original);
-    source = tinify.fromBuffer(original);
-  } else source = tinify.fromFile(filePath);
+    // The run may have been stopped, or the image's deadline passed, during these reads.
+    if (options.signal?.aborted || options.gracefulStop?.aborted || job.abandoned)
+      throw new InterruptedError();
+  }
+
+  const t0 = performance.now();
+  ui.verbose(`Uploading ${shown} (${formatBytes(input.size)})`);
+  job.uploading = true;
+  let source = safeWrites && original ? tinify.fromBuffer(original) : tinify.fromFile(filePath);
 
   if (options.convert) {
     source = source.convert({ type: convertMime(options.convert) });

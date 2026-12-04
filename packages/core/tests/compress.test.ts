@@ -2223,6 +2223,18 @@ function spyOpens() {
   return { opened, restore: () => open.mockRestore() };
 }
 
+/** Runs `during` when the file at `path` is read, by its real path, then reads it. */
+function duringRead(path: string, during: () => void | Promise<void>) {
+  const realReadFile = fsp.readFile;
+  const real = fsRealpath(path);
+  return spyOn(fsp, "readFile").mockImplementation((async (
+    ...args: Parameters<typeof realReadFile>
+  ) => {
+    if (String(args[0]) === real) await during();
+    return realReadFile(...args);
+  }) as typeof realReadFile);
+}
+
 const failingRelease = async () => () => Promise.reject(new Error("EBUSY"));
 
 describe("safeWrites", () => {
@@ -2322,6 +2334,43 @@ describe("safeWrites", () => {
       expect(readFileSync(target.filePath)).toEqual(Buffer.alloc(5000, 7));
     },
   );
+
+  test.each([
+    ["a graceful stop", "gracefulStop", "not processed: stopped"],
+    ["an interruption", "signal", "not processed: interrupted"],
+  ] as const)(
+    "%s while the original is read for its upload: no upload starts",
+    async (_, option, message) => {
+      const photo = image("photo.png");
+      const stop = new AbortController();
+      const read = duringRead(photo.filePath, () => stop.abort());
+      try {
+        const summary = await compressFiles([photo], safeOpts({ [option]: stop.signal }));
+        expect(summary.failures).toEqual([{ path: photo.filePath, message }]);
+        expect(summary.stopped?.notProcessed).toBe(1);
+      } finally {
+        read.mockRestore();
+      }
+      expect(t.default.fromBuffer).not.toHaveBeenCalled();
+      expect(readFileSync(photo.filePath)).toEqual(Buffer.alloc(5000, 7));
+    },
+  );
+
+  test("a deadline that passes while the original is read: no upload starts", async () => {
+    const photo = image("photo.png");
+    const read = duringRead(photo.filePath, () => Bun.sleep(150));
+    try {
+      const summary = await compressFiles([photo], safeOpts({ imageTimeoutMs: 30 }));
+      expect(summary.failures.map((f) => f.message)).toEqual([
+        "timed out; it may have used a credit",
+      ]);
+      // The read finishes after the run gave up on the image.
+      await Bun.sleep(250);
+    } finally {
+      read.mockRestore();
+    }
+    expect(t.default.fromBuffer).not.toHaveBeenCalled();
+  });
 
   test("files found with confineSymlinks are compressed as usual", async () => {
     const folder = join(dir, "in");
