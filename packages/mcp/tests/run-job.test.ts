@@ -200,6 +200,17 @@ test("monthly limit on the first upload: error monthly-limit, the rest not proce
   expect(report.totals.failed).toBe(4);
 });
 
+test("the monthly-limit report, made as the wait ends, has this month's compressions", async () => {
+  tinifyMock.result.toBuffer.mockImplementation(() =>
+    Promise.reject(new tinifyMock.default.AccountError("limit", 429)),
+  );
+  count = 500;
+  const report = await run("tinify_compress_in_place", { paths: [image("a.png")] });
+  expect(report.error?.code).toBe("monthly-limit");
+  expect(report.totals.compressions_this_month).toBe(500);
+  expect(summaryText(report)).toContain("Compressions this month: 500.");
+});
+
 test("output_dir that is the images' folder: skipped, and the text says to use tinify_compress_in_place", async () => {
   const a = image("a.png");
   const report = await run("tinify_compress", { paths: [a], output_dir: dir });

@@ -127,7 +127,7 @@ export function compressJobRunner(deps: RunJobDeps): JobRunner<CompressParams> {
         recompress: params.recompress,
         record: prepared.record,
         inputFailures: prepared.failures,
-        ui: jobUI(job, prepared.outside.length),
+        ui: jobUI(job, prepared.outside.length, params.dry_run ? undefined : deps.compressionCount),
         signal: job.shutdownSignal,
         gracefulStop: job.stopSignal,
         neverWriteInput: params.tool === "tinify_compress",

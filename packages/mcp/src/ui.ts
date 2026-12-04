@@ -4,8 +4,15 @@ import tinify from "tinify";
 import { failureMessage, ToolError } from "./errors";
 import type { Job } from "./jobs";
 
-/** Feeds core's progress into a job. */
-export function jobUI(job: Job, extraImages = 0): UI {
+/**
+ * Feeds core's progress into a job. `compressionsThisMonth` is the client's count, for a
+ * job that ends at the monthly limit: unknown in a dry run, which makes no request.
+ */
+export function jobUI(
+  job: Job,
+  extraImages = 0,
+  compressionsThisMonth?: () => number | undefined,
+): UI {
   const failed = new Set<string>();
   let limitReached = false;
   return {
@@ -25,8 +32,10 @@ export function jobUI(job: Job, extraImages = 0): UI {
         job.add({ kind: "failure", failure });
       }
       if (summary.stopped) job.setStopped(summary.stopped);
-      // Failing ends the job, so it comes last: the report then lists every image.
+      // Failing ends the job, and the report made then is the call's, so it comes last:
+      // the report lists every image, and this month's compressions.
       if (limitReached) {
+        if (compressionsThisMonth) job.compressionsThisMonth = compressionsThisMonth() ?? null;
         job.fail(
           new ToolError(
             "monthly-limit",
