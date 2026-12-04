@@ -47,8 +47,15 @@ function commandLine(command: string, args: readonly string[]): CommandLine {
 }
 
 /**
+ * How long a build or install may take. The wait blocks the test process, so no test
+ * timeout can end it: a command that never ends would hang the whole run.
+ */
+const EXEC_TIMEOUT_MS = 10 * 60 * 1000;
+
+/**
  * Runs `command` in `cwd` until it ends, a Windows .cmd file too; throws with its output
- * if it fails. The MCP server's e2e harness builds and installs its package with it.
+ * if it fails, or is still running after EXEC_TIMEOUT_MS (then it is killed). The MCP
+ * server's e2e harness builds and installs its package with it.
  */
 export function exec(command: string, args: string[], cwd: string): void {
   const { cmd, windowsVerbatimArguments } = commandLine(command, args);
@@ -57,10 +64,14 @@ export function exec(command: string, args: string[], cwd: string): void {
     stdout: "pipe",
     stderr: "pipe",
     windowsVerbatimArguments,
+    timeout: EXEC_TIMEOUT_MS,
   });
   if (result.exitCode !== 0) {
+    const how = result.exitedDueToTimeout
+      ? `didn't end within ${EXEC_TIMEOUT_MS / 60_000} minutes`
+      : `failed (${result.exitCode})`;
     throw new Error(
-      `${[command, ...args].join(" ")} failed (${result.exitCode}):\n` +
+      `${[command, ...args].join(" ")} ${how}:\n` +
         `${result.stdout.toString()}\n${result.stderr.toString()}`,
     );
   }
