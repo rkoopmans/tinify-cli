@@ -73,12 +73,19 @@ function shutdown(): void {
     .catch((err: unknown) => console.error(err))
     .finally(() => process.exit(0));
 }
+// The app going away breaks the pipes: EPIPE or ECONNRESET, or EOF on Windows. Any other
+// error is unexpected, so it goes to stderr before the server ends.
+const GONE = new Set(["EPIPE", "ECONNRESET", "EOF"]);
+function connectionBroke(err: NodeJS.ErrnoException): void {
+  if (!GONE.has(err.code ?? "")) console.error("tinify-mcp: the connection broke:", err);
+  shutdown();
+}
 process.stdin.on("end", shutdown);
 process.stdin.on("close", shutdown);
-process.stdin.on("error", shutdown);
+process.stdin.on("error", connectionBroke);
 // Writing to an app that has gone fails (EPIPE); unheard, that error would end the
 // process at once, in the middle of a write.
-process.stdout.on("error", shutdown);
+process.stdout.on("error", connectionBroke);
 // oxlint-disable-next-line unicorn/prefer-add-event-listener -- the SDK's only hook; connect() keeps it and adds its own
 transport.onclose = shutdown;
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, shutdown);
