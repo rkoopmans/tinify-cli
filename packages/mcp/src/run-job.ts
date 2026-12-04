@@ -13,11 +13,65 @@ export interface RunJobDeps extends PrepareDeps {
   imageTimeoutMs: number;
   /** tinify.compressionCount after the job; undefined when unknown. */
   compressionCount: () => number | undefined;
+  /** How long Tinify has to answer the key check, in ms. Default 60 seconds. */
+  keyCheckTimeoutMs?: number;
 }
 
 const PREFIX = "tinify: ";
 const withoutPrefix = (message: string) =>
   message.startsWith(PREFIX) ? message.slice(PREFIX.length) : message;
+
+/**
+ * `check`, failing with key-check-failed if it hasn't answered within `ms`.
+ * tinify.validate() has no deadline of its own, and a check that never answers would
+ * hold the queue.
+ */
+function withDeadline(check: () => Promise<void>, ms: number): () => Promise<void> {
+  const seconds = Math.max(1, Math.round(ms / 1000));
+  return () =>
+    new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        reject(
+          new ToolError(
+            "key-check-failed",
+            `Tinify didn't answer the API key check within ${seconds} seconds, so nothing was compressed. Try again in a moment.`,
+          ),
+        );
+      }, ms);
+      Promise.resolve()
+        .then(check)
+        .then(resolve, reject)
+        .finally(() => clearTimeout(timer));
+    });
+}
+
+/**
+ * `work`'s value, or undefined as soon as one of `signals` aborts. Then `work` carries
+ * on unheard: its value, or its error, is dropped.
+ */
+function unlessAborted<T>(work: Promise<T>, signals: AbortSignal[]): Promise<T | undefined> {
+  return new Promise<T | undefined>((resolve, reject) => {
+    const unlisten = () => {
+      for (const signal of signals) signal.removeEventListener("abort", aborted);
+    };
+    const aborted = () => {
+      unlisten();
+      resolve(undefined);
+    };
+    work.then(
+      (value) => {
+        unlisten();
+        resolve(value);
+      },
+      (err: unknown) => {
+        unlisten();
+        reject(err);
+      },
+    );
+    if (signals.some((signal) => signal.aborted)) aborted();
+    else for (const signal of signals) signal.addEventListener("abort", aborted, { once: true });
+  });
+}
 
 /** Runs a compress job: prepares with core, compresses, and feeds the job. */
 export function compressJobRunner(deps: RunJobDeps): JobRunner<CompressParams> {
@@ -25,7 +79,9 @@ export function compressJobRunner(deps: RunJobDeps): JobRunner<CompressParams> {
     const warn = (message: string) => job.warn(withoutPrefix(message));
     job.costPerImage = 1 + (params.resize ? 1 : 0) + (params.convert ? 1 : 0);
     try {
-      const prepared = await prepareRun(
+      // Finding the images and checking the key can take long, or never end (a request
+      // that is never answered): tinify_stop and shutdown don't wait for them.
+      const preparing = prepareRun(
         {
           inputs: params.paths,
           output:
@@ -42,8 +98,18 @@ export function compressJobRunner(deps: RunJobDeps): JobRunner<CompressParams> {
           warn,
           recordWarn: warn,
         },
-        deps,
+        {
+          ...deps,
+          validateKey: withDeadline(deps.validateKey, deps.keyCheckTimeoutMs ?? 60_000),
+        },
       );
+      const prepared = await unlessAborted(preparing, [job.stopSignal, job.shutdownSignal]);
+      if (prepared === undefined) {
+        // No image has started: stopped as a queued job is.
+        const reason = job.shutdownSignal.aborted ? "shutdown" : "stopped";
+        job.setStopped({ reason, notProcessed: 0 });
+        return;
+      }
       for (const path of prepared.outside) {
         job.add({
           kind: "skipped",

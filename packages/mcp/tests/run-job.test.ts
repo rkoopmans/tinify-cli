@@ -308,6 +308,86 @@ test("a key error stops before any upload: key-rejected", async () => {
   expect(uploads()).toBe(0);
 });
 
+/** A Jobs whose runner has the test's deps, for tests that drive the queue themselves. */
+function queue(overrides: Partial<RunJobDeps> = {}) {
+  const runner = compressJobRunner({
+    resolveFiles,
+    getApiKey,
+    setTinifyKey,
+    validateKey,
+    loadRecord,
+    compressFiles,
+    lock: lockFiles(lockDir),
+    imageTimeoutMs: 10_000,
+    compressionCount: () => count,
+    ...overrides,
+  });
+  const jobs = new Jobs<CompressParams>(runner, DEFAULT_LIMITS);
+  const submit = (paths: string[]) => {
+    const params = compressParams("tinify_compress_in_place", { paths });
+    return jobs.submit(params, params.dry_run);
+  };
+  return { jobs, submit };
+}
+const never = () => new Promise<void>(() => {});
+
+test("a key check that never answers ends at its deadline with key-check-failed", async () => {
+  const { jobs, submit } = queue({ validateKey: never, keyCheckTimeoutMs: 50 });
+  const job = submit([image("a.png")]);
+  await jobs.wait(job, Date.now() + 2000);
+  const report = jobs.report(job, 0);
+  expect(report.status).toBe("failed");
+  expect(report.error?.code).toBe("key-check-failed");
+  expect(report.error?.message).toContain("didn't answer");
+  expect(report.error?.message).not.toMatch(/--\w/);
+  expect(uploads()).toBe(0);
+});
+
+test("tinify_stop during a key check that never answers: the job ends stopped, the next runs", async () => {
+  // The deadline passes after the stop: the check's late failure is dropped, unheard.
+  const { jobs, submit } = queue({ keyCheckTimeoutMs: 300 });
+  validateKey.mockImplementationOnce(never);
+  const first = submit([image("a.png")]);
+  const second = submit([image("b.png")]);
+  await until(() => validateKey.mock.calls.length === 1);
+  expect(first.status).toBe("running");
+  jobs.stop(first.id);
+  await jobs.wait(first, Date.now() + 2000);
+  expect(first.status).toBe("stopped");
+  expect(jobs.report(first, 0).stopped).toEqual({ reason: "stopped", notProcessed: 0 });
+  await jobs.wait(second, Date.now() + 2000);
+  expect(second.status).toBe("done");
+  expect(jobs.report(second, 0).results.map((r) => r.path)).toEqual([join(dir, "b.png")]);
+  expect(uploads()).toBe(1);
+  await Bun.sleep(400);
+});
+
+test("shutdown during a key check that never answers ends the job at once", async () => {
+  let checking = false;
+  const { jobs, submit } = queue({
+    validateKey: () => {
+      checking = true;
+      return never();
+    },
+  });
+  const job = submit([image("a.png")]);
+  await until(() => checking);
+  const t0 = Date.now();
+  await jobs.shutdown(3000);
+  expect(Date.now() - t0).toBeLessThan(1000);
+  expect(job.status).toBe("stopped");
+  expect(jobs.report(job, 0).stopped).toEqual({ reason: "shutdown", notProcessed: 0 });
+});
+
+/** Waits for `condition`, checking every few milliseconds, for up to 2 seconds. */
+async function until(condition: () => boolean): Promise<void> {
+  const end = Date.now() + 2000;
+  while (!condition()) {
+    if (Date.now() > end) throw new Error("timed out waiting");
+    await Bun.sleep(5);
+  }
+}
+
 test("an unexpected error fails the job as internal", async () => {
   loadRecord.mockImplementation(() => Promise.reject(new Error("disk on fire")));
   const report = await run("tinify_compress_in_place", { paths: [image("a.png")] });
