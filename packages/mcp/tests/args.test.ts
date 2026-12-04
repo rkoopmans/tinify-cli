@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { resolve } from "node:path";
+import { resolve, sep } from "node:path";
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -15,13 +15,6 @@ import {
 } from "../src/args";
 import { ToolError } from "../src/errors";
 
-/**
- * A full path on this platform. On Windows a path from the root needs its drive too:
- * `/a.png` becomes `D:/a.png`, which `resolve("/a.png")` gives as `D:\a.png`.
- */
-const full = (path: string) =>
-  process.platform === "win32" ? `${resolve("/").slice(0, 2)}${path}` : path;
-
 function refusal(tool: "tinify_compress" | "tinify_compress_in_place", args: unknown): ToolError {
   try {
     compressParams(tool, args);
@@ -33,41 +26,45 @@ function refusal(tool: "tinify_compress" | "tinify_compress_in_place", args: unk
 }
 
 test.each([
-  ["paths as a string", { paths: full("/a.png"), output_dir: full("/out") }, "paths"],
-  ["empty paths", { paths: [], output_dir: full("/out") }, "paths"],
-  ["relative path in paths", { paths: ["a.png"], output_dir: full("/out") }, "paths"],
-  ["relative output_dir", { paths: [full("/a.png")], output_dir: "out" }, "output_dir"],
-  ["no output_dir, no convert", { paths: [full("/a.png")] }, "output_dir"],
-  ["best without output_dir", { paths: [full("/a.png")], convert: "best" }, "output_dir"],
+  ["paths as a string", { paths: resolve("/a.png"), output_dir: resolve("/out") }, "paths"],
+  ["empty paths", { paths: [], output_dir: resolve("/out") }, "paths"],
+  ["relative path in paths", { paths: ["a.png"], output_dir: resolve("/out") }, "paths"],
+  ["relative output_dir", { paths: [resolve("/a.png")], output_dir: "out" }, "output_dir"],
+  ["no output_dir, no convert", { paths: [resolve("/a.png")] }, "output_dir"],
+  ["best without output_dir", { paths: [resolve("/a.png")], convert: "best" }, "output_dir"],
   [
     "unknown convert",
-    { paths: [full("/a.png")], output_dir: full("/o"), convert: "gif" },
+    { paths: [resolve("/a.png")], output_dir: resolve("/o"), convert: "gif" },
     "convert",
   ],
-  ["width 0", { paths: [full("/a.png")], output_dir: full("/o"), resize: { width: 0 } }, "resize"],
   [
-    "fractional width",
-    { paths: [full("/a.png")], output_dir: full("/o"), resize: { width: 1.5 } },
+    "width 0",
+    { paths: [resolve("/a.png")], output_dir: resolve("/o"), resize: { width: 0 } },
     "resize",
   ],
-  ["empty resize", { paths: [full("/a.png")], output_dir: full("/o"), resize: {} }, "resize"],
+  [
+    "fractional width",
+    { paths: [resolve("/a.png")], output_dir: resolve("/o"), resize: { width: 1.5 } },
+    "resize",
+  ],
+  ["empty resize", { paths: [resolve("/a.png")], output_dir: resolve("/o"), resize: {} }, "resize"],
   [
     "scale with both",
     {
-      paths: [full("/a.png")],
-      output_dir: full("/o"),
+      paths: [resolve("/a.png")],
+      output_dir: resolve("/o"),
       resize: { method: "scale", width: 1, height: 1 },
     },
     "resize",
   ],
   [
     "fit with one",
-    { paths: [full("/a.png")], output_dir: full("/o"), resize: { method: "fit", width: 1 } },
+    { paths: [resolve("/a.png")], output_dir: resolve("/o"), resize: { method: "fit", width: 1 } },
     "resize",
   ],
   [
     "unknown method",
-    { paths: [full("/a.png")], output_dir: full("/o"), resize: { method: "zoom", width: 1 } },
+    { paths: [resolve("/a.png")], output_dir: resolve("/o"), resize: { method: "zoom", width: 1 } },
     "resize.method",
   ],
 ])("tinify_compress refuses %s, naming %s", (_, args, param) => {
@@ -79,8 +76,8 @@ test.each([
 
 test("resize.width is named by its dotted path", () => {
   const err = refusal("tinify_compress", {
-    paths: [full("/a.png")],
-    output_dir: full("/o"),
+    paths: [resolve("/a.png")],
+    output_dir: resolve("/o"),
     resize: { width: 0 },
   });
   expect(err.code).toBe("invalid-arguments");
@@ -88,14 +85,14 @@ test("resize.width is named by its dotted path", () => {
 });
 
 test("a relative path has code relative-path", () => {
-  expect(refusal("tinify_compress", { paths: ["a.png"], output_dir: full("/o") }).code).toBe(
+  expect(refusal("tinify_compress", { paths: ["a.png"], output_dir: resolve("/o") }).code).toBe(
     "relative-path",
   );
 });
 
 test("convert webp without output_dir is fine; defaults: include_hidden, recompress, dry_run false", () => {
   for (const convert of ["webp", "avif", "jxl", "jpeg"] as const) {
-    const p = compressParams("tinify_compress", { paths: [full("/a.png")], convert });
+    const p = compressParams("tinify_compress", { paths: [resolve("/a.png")], convert });
     expect(p).toEqual({
       tool: "tinify_compress",
       paths: [resolve("/a.png")],
@@ -109,7 +106,7 @@ test("convert webp without output_dir is fine; defaults: include_hidden, recompr
 
 test("paths and output_dir become full paths", () => {
   const p = compressParams("tinify_compress", {
-    paths: [full("/a/b/../c.png"), "~/x"],
+    paths: [`${resolve("/a")}${sep}b${sep}..${sep}c.png`, "~/x"],
     output_dir: "~/out",
     include_hidden: true,
   });
@@ -120,7 +117,7 @@ test("paths and output_dir become full paths", () => {
 });
 
 test("resize defaults: fit for two dimensions, scale for one", () => {
-  const base = { paths: [full("/a.png")], output_dir: full("/o") };
+  const base = { paths: [resolve("/a.png")], output_dir: resolve("/o") };
   expect(
     compressParams("tinify_compress", { ...base, resize: { width: 4, height: 3 } }).resize,
   ).toEqual({
@@ -147,7 +144,7 @@ test("resize defaults: fit for two dimensions, scale for one", () => {
 test("tinify_compress_in_place has no convert or output_dir", () => {
   expect(Object.keys(compressInPlaceShape)).not.toContain("convert");
   expect(Object.keys(compressInPlaceShape)).not.toContain("output_dir");
-  expect(compressParams("tinify_compress_in_place", { paths: [full("/a.png")] })).toEqual({
+  expect(compressParams("tinify_compress_in_place", { paths: [resolve("/a.png")] })).toEqual({
     tool: "tinify_compress_in_place",
     paths: [resolve("/a.png")],
     include_hidden: false,
@@ -159,8 +156,8 @@ test("tinify_compress_in_place has no convert or output_dir", () => {
 });
 
 test.each([
-  ["output_dir", { paths: [full("/a.png")], output_dir: full("/out") }],
-  ["convert", { paths: [full("/a.png")], convert: "webp" }],
+  ["output_dir", { paths: [resolve("/a.png")], output_dir: resolve("/out") }],
+  ["convert", { paths: [resolve("/a.png")], convert: "webp" }],
 ])("tinify_compress_in_place refuses %s, saying it replaces originals", (key, args) => {
   const err = refusal("tinify_compress_in_place", args);
   expect(err.code).toBe("invalid-arguments");
@@ -172,22 +169,22 @@ test.each([
 
 test("an unknown argument is refused, naming it", () => {
   const err = refusal("tinify_compress", {
-    paths: [full("/a.png")],
-    output_dir: full("/o"),
+    paths: [resolve("/a.png")],
+    output_dir: resolve("/o"),
     foo: 1,
   });
   expect(err.code).toBe("invalid-arguments");
   expect(err.message.startsWith("foo")).toBe(true);
   const nested = refusal("tinify_compress", {
-    paths: [full("/a.png")],
-    output_dir: full("/o"),
+    paths: [resolve("/a.png")],
+    output_dir: resolve("/o"),
     resize: { width: 1, bar: 2 },
   });
   expect(nested.message.startsWith("resize.bar")).toBe(true);
 });
 
 test("a non-string in paths is refused, naming paths.0", () => {
-  const err = refusal("tinify_compress", { paths: [1], output_dir: full("/o") });
+  const err = refusal("tinify_compress", { paths: [1], output_dir: resolve("/o") });
   expect(err.code).toBe("invalid-arguments");
   expect(err.message.startsWith("paths.0")).toBe(true);
 });
@@ -263,7 +260,7 @@ test("the shapes register with the SDK and list the expected properties", async 
   try {
     const res = await client.callTool({
       name: "tinify_compress_in_place",
-      arguments: { paths: [full("/a.png")], output_dir: full("/out") },
+      arguments: { paths: [resolve("/a.png")], output_dir: resolve("/out") },
     });
     refused = res.isError === true;
   } catch {

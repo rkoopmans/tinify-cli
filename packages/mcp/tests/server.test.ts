@@ -11,13 +11,6 @@ import { DEFAULT_LIMITS, Jobs } from "../src/jobs";
 import type { Job, JobReport } from "../src/jobs";
 import { createServer } from "../src/server";
 
-/**
- * A full path on this platform. On Windows a path from the root needs its drive too:
- * `/a.png` becomes `D:/a.png`, which `resolvePath("/a.png")` gives as `D:\a.png`.
- */
-const full = (path: string) =>
-  process.platform === "win32" ? `${resolvePath("/").slice(0, 2)}${path}` : path;
-
 interface Deferred {
   promise: Promise<void>;
   resolve: () => void;
@@ -72,7 +65,10 @@ async function setup(waitMs: number) {
   return { client, jobs, started, server };
 }
 
-const COMPRESS = { paths: [full("/a.png"), full("/b.png")], output_dir: full("/out") };
+const COMPRESS = {
+  paths: [resolvePath("/a.png"), resolvePath("/b.png")],
+  output_dir: resolvePath("/out"),
+};
 const report = (res: unknown) => (res as CallToolResult).structuredContent as unknown as JobReport;
 const call = (client: Client, name: string, args: Record<string, unknown>, options = {}) =>
   client.callTool({ name, arguments: args }, undefined, options);
@@ -150,7 +146,7 @@ test("a quick job returns its whole result in one call", async () => {
 test("a slow job returns job_id and results so far at the wait; tinify_status returns the rest", async () => {
   const { client, started } = await setup(50);
   const pending = call(client, "tinify_compress_in_place", {
-    paths: [full("/a.png"), full("/b.png")],
+    paths: [resolvePath("/a.png"), resolvePath("/b.png")],
   });
   await sleep(10);
   const run = started[0]!;
@@ -257,7 +253,7 @@ test("progress notifications arrive while waiting", async () => {
 test("an argument error is a tool error naming the parameter, with code", async () => {
   const { client, started } = await setup(50);
   const res = (await call(client, "tinify_compress", {
-    paths: [full("/a.png")],
+    paths: [resolvePath("/a.png")],
   })) as CallToolResult;
   expect(res.isError).toBe(true);
   const error = (res.structuredContent as { error: { code: string; message: string } }).error;
@@ -273,8 +269,8 @@ const errorOf = (res: unknown) =>
 test("arguments the SDK refuses come back with code invalid-arguments", async () => {
   const { client, started } = await setup(50);
   const extra = (await call(client, "tinify_compress_in_place", {
-    paths: [full("/a.png")],
-    output_dir: full("/out"),
+    paths: [resolvePath("/a.png")],
+    output_dir: resolvePath("/out"),
   })) as CallToolResult;
   expect(extra.isError).toBe(true);
   expect(errorOf(extra).error.code).toBe("invalid-arguments");
@@ -283,7 +279,7 @@ test("arguments the SDK refuses come back with code invalid-arguments", async ()
 
   const wrongType = (await call(client, "tinify_compress", {
     paths: "x",
-    output_dir: full("/out"),
+    output_dir: resolvePath("/out"),
   })) as CallToolResult;
   expect(wrongType.isError).toBe(true);
   expect(errorOf(wrongType).error.code).toBe("invalid-arguments");
