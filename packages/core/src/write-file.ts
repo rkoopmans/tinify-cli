@@ -1,15 +1,27 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { constants, writeSync } from "node:fs";
-import { access, chmod, link, mkdir, open, realpath, rename, rm, stat } from "node:fs/promises";
+import {
+  access,
+  chmod,
+  link,
+  lstat,
+  mkdir,
+  open,
+  realpath,
+  rename,
+  rm,
+  stat,
+} from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { FolderNotWritableError, OutputExistsError, PartialWriteError } from "./errors";
 
 /*
- * Images are written in place (writeInPlace) or created new (writeNew), never
- * replaced, and every write is fsynced. Only the config file goes through
- * writeFileAtomic's temp file and rename.
+ * Images are written in place (writeInPlace, or through openInPlace's file) or created
+ * new (writeNew, or whole through a temp file with writeNewWhole), and every write is
+ * fsynced. No existing file is replaced by a rename: only the config file is, through
+ * writeFileAtomic.
  */
 
 /**
@@ -109,7 +121,16 @@ export async function writeNew(path: string, data: Uint8Array, mode?: number): P
  * leaves at most a hidden temp file, never a broken `path`. Writes and fsyncs a temp
  * file in the same folder, then hard-links it to `path` (which fails if `path` exists:
  * OutputExistsError) and deletes the temp file. The temp file is removed on every
- * failure. If `link` fails for any other reason, it falls back to writeNew.
+ * failure.
+ *
+ * If `link` fails for any other reason, the file system may not have hard links (FAT
+ * and exFAT give EPERM, ENOTSUP, EOPNOTSUPP or EISDIR; some FUSE file systems ENOSYS).
+ * Then the temp file is renamed to `path` instead, still whole. A rename replaces what
+ * is there, so it happens only once `path` is found missing (lstat), else
+ * OutputExistsError. Another writer creating `path` between that check and the rename
+ * would have its file replaced: that window, two system calls wide, is accepted. Only a
+ * rename that fails too falls back to writeNew, which reproduces genuine errors (EACCES,
+ * ENOSPC) by itself.
  *
  * The temp file's name doesn't contain `path`'s: a name near the 255 bytes most file
  * systems allow would be too long with more added to it.
@@ -133,16 +154,38 @@ export async function writeNewWhole(path: string, data: Uint8Array, mode?: numbe
   try {
     await link(tmp, path);
   } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "EEXIST") return renameNew(tmp, path, data, mode);
     await rm(tmp, { force: true }).catch(() => {});
-    if ((err as NodeJS.ErrnoException).code === "EEXIST") throw new OutputExistsError(path);
-    // Any other failure: the filesystem may not support hard links (FAT and exFAT give
-    // EPERM, ENOTSUP, EOPNOTSUPP or EISDIR; some FUSE filesystems ENOSYS). writeNew
-    // reproduces genuine errors (EACCES, ENOSPC) by itself.
-    return writeNew(path, data, mode);
+    throw new OutputExistsError(path);
   }
   // The file is whole under its final name; a temp file that can't be deleted (antivirus
   // holding it, say) must not fail the call.
   await rm(tmp, { force: true }).catch(() => {});
+}
+
+/** writeNewWhole without hard links: renames the whole temp file `tmp` to a missing `path`. */
+async function renameNew(
+  tmp: string,
+  path: string,
+  data: Uint8Array,
+  mode: number | undefined,
+): Promise<void> {
+  try {
+    const existing = await lstat(path).catch((err: NodeJS.ErrnoException) => {
+      if (err.code === "ENOENT") return undefined;
+      throw err;
+    });
+    if (existing) throw new OutputExistsError(path);
+  } catch (err) {
+    await rm(tmp, { force: true }).catch(() => {});
+    throw err;
+  }
+  try {
+    await rename(tmp, path);
+  } catch {
+    await rm(tmp, { force: true }).catch(() => {});
+    return writeNew(path, data, mode);
+  }
 }
 
 /** Throws with the errno code if `path` exists and this process may not write to it. */

@@ -478,15 +478,66 @@ describe("writeNewWhole", () => {
     expect(readdirSync(dir)).toEqual([]);
   });
 
-  test("where hard links aren't allowed it falls back to a plain new file", async () => {
+  test.each(["EPERM", "ENOTSUP"])(
+    "where hard links aren't allowed (%s), the result is renamed into place: whole, no temp file left",
+    async (code) => {
+      const p = join(dir, "out.png");
+      const link = spyOn(fsp, "link").mockImplementation(() =>
+        Promise.reject(Object.assign(new Error(`${code}: no hard links`), { code })),
+      );
+      const realOpen = fsp.open;
+      const opened: string[] = [];
+      const open = spyOn(fsp, "open").mockImplementation((async (
+        ...args: Parameters<typeof realOpen>
+      ) => {
+        opened.push(String(args[0]));
+        return realOpen(...args);
+      }) as typeof realOpen);
+      try {
+        await writeNewWhole(p, Buffer.from("data"), 0o644);
+      } finally {
+        link.mockRestore();
+        open.mockRestore();
+      }
+      // Never opened under its final name, where a kill mid-write would leave it partial.
+      expect(opened).not.toContain(p);
+      expect(readFileSync(p, "utf-8")).toBe("data");
+      if (!IS_WINDOWS) expect(mode(p)).toBe(0o644);
+      expect(readdirSync(dir)).toEqual(["out.png"]);
+    },
+  );
+
+  test("where hard links aren't allowed, a file there by then is refused and kept", async () => {
+    const p = join(dir, "out.png");
+    const link = spyOn(fsp, "link").mockImplementation(async () => {
+      writeFileSync(p, "theirs"); // made by another writer meanwhile
+      throw Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
+    });
+    let err: unknown;
+    try {
+      err = await writeNewWhole(p, Buffer.from("data")).catch((e) => e);
+    } finally {
+      link.mockRestore();
+    }
+    expect(err).toBeInstanceOf(OutputExistsError);
+    expect(readFileSync(p, "utf-8")).toBe("theirs");
+    expect(readdirSync(dir)).toEqual(["out.png"]);
+  });
+
+  test("where neither hard links nor the rename work, it falls back to a plain new file", async () => {
     const p = join(dir, "out.png");
     const link = spyOn(fsp, "link").mockImplementation(() =>
       Promise.reject(Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" })),
     );
+    const rename = spyOn(fsp, "rename").mockImplementation(() =>
+      Promise.reject(Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" })),
+    );
     try {
       await writeNewWhole(p, Buffer.from("data"), 0o644);
+      expect(rename).toHaveBeenCalledTimes(1);
     } finally {
       link.mockRestore();
+      rename.mockRestore();
     }
     expect(readFileSync(p, "utf-8")).toBe("data");
     expect(readdirSync(dir)).toEqual(["out.png"]);
