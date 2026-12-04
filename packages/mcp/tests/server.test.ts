@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { resolve as resolvePath } from "node:path";
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -9,6 +10,13 @@ import type { CompressParams } from "../src/args";
 import { DEFAULT_LIMITS, Jobs } from "../src/jobs";
 import type { Job, JobReport } from "../src/jobs";
 import { createServer } from "../src/server";
+
+/**
+ * A full path on this platform. On Windows a path from the root needs its drive too:
+ * `/a.png` becomes `D:/a.png`, which `resolvePath("/a.png")` gives as `D:\a.png`.
+ */
+const full = (path: string) =>
+  process.platform === "win32" ? `${resolvePath("/").slice(0, 2)}${path}` : path;
 
 interface Deferred {
   promise: Promise<void>;
@@ -64,7 +72,7 @@ async function setup(waitMs: number) {
   return { client, jobs, started, server };
 }
 
-const COMPRESS = { paths: ["/a.png", "/b.png"], output_dir: "/out" };
+const COMPRESS = { paths: [full("/a.png"), full("/b.png")], output_dir: full("/out") };
 const report = (res: unknown) => (res as CallToolResult).structuredContent as unknown as JobReport;
 const call = (client: Client, name: string, args: Record<string, unknown>, options = {}) =>
   client.callTool({ name, arguments: args }, undefined, options);
@@ -136,12 +144,14 @@ test("a quick job returns its whole result in one call", async () => {
   expect(r.results).toHaveLength(2);
   expect(r.next_after).toBe(2);
   expect(run.params.tool).toBe("tinify_compress");
-  expect(run.params.output_dir).toBe("/out");
+  expect(run.params.output_dir).toBe(resolvePath("/out"));
 });
 
 test("a slow job returns job_id and results so far at the wait; tinify_status returns the rest", async () => {
   const { client, started } = await setup(50);
-  const pending = call(client, "tinify_compress_in_place", { paths: ["/a.png", "/b.png"] });
+  const pending = call(client, "tinify_compress_in_place", {
+    paths: [full("/a.png"), full("/b.png")],
+  });
   await sleep(10);
   const run = started[0]!;
   expect(run.params.tool).toBe("tinify_compress_in_place");
@@ -246,7 +256,9 @@ test("progress notifications arrive while waiting", async () => {
 
 test("an argument error is a tool error naming the parameter, with code", async () => {
   const { client, started } = await setup(50);
-  const res = (await call(client, "tinify_compress", { paths: ["/a.png"] })) as CallToolResult;
+  const res = (await call(client, "tinify_compress", {
+    paths: [full("/a.png")],
+  })) as CallToolResult;
   expect(res.isError).toBe(true);
   const error = (res.structuredContent as { error: { code: string; message: string } }).error;
   expect(error.code).toBe("invalid-arguments");
@@ -261,8 +273,8 @@ const errorOf = (res: unknown) =>
 test("arguments the SDK refuses come back with code invalid-arguments", async () => {
   const { client, started } = await setup(50);
   const extra = (await call(client, "tinify_compress_in_place", {
-    paths: ["/a.png"],
-    output_dir: "/out",
+    paths: [full("/a.png")],
+    output_dir: full("/out"),
   })) as CallToolResult;
   expect(extra.isError).toBe(true);
   expect(errorOf(extra).error.code).toBe("invalid-arguments");
@@ -271,7 +283,7 @@ test("arguments the SDK refuses come back with code invalid-arguments", async ()
 
   const wrongType = (await call(client, "tinify_compress", {
     paths: "x",
-    output_dir: "/out",
+    output_dir: full("/out"),
   })) as CallToolResult;
   expect(wrongType.isError).toBe(true);
   expect(errorOf(wrongType).error.code).toBe("invalid-arguments");
