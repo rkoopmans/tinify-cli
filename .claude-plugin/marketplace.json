@@ -1,0 +1,15 @@
+{
+  "name": "tinify",
+  "description": "Tinify's plugins for Claude Code.",
+  "owner": {
+    "name": "Tinify",
+    "url": "https://tinify.com"
+  },
+  "plugins": [
+    {
+      "name": "tinify",
+      "source": "./packages/mcp/claude-plugin",
+      "description": "Compress, convert and resize images with Tinify, the API behind TinyPNG."
+    }
+  ]
+}
