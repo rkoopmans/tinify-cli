@@ -8,7 +8,8 @@ name: Release MCP
 # (release-please/mcp-config.json). It reads the Conventional Commit messages (fix:, feat:,
 # feat!:) since the last release, leaving out commits that only change packages/cli: core is
 # bundled into both, so a change to it releases both. It bumps the version in
-# packages/mcp/version.txt, package.json, server.json and manifest.json, and adds to
+# packages/mcp/version.txt, package.json, server.json, manifest.json and the
+# plugin's plugin.json, and adds to
 # packages/mcp/CHANGELOG.md. Its first release is 1.0.0, its "initial-version" (the
 # manifest's 0.0.0 counts as no release); later releases follow the commits. Pushes that
 # create no MCP release build nothing: there is no mcp-main pre-release.
@@ -18,7 +19,8 @@ name: Release MCP
 # checked, the .mcpb is attached, and the release is published, but never as the latest
 # release: the README's download links are the CLI's, and an MCP version above the CLI's
 # would take them over. release-cli.yml, which moves the latest release forward, counts on
-# it. @tinify/mcp is published to npm, then server.json to the MCP Registry.
+# it. The .mcpb also replaces the one in the mcp-latest release, whose download link never
+# changes. @tinify/mcp is published to npm, then server.json to the MCP Registry.
 #
 # Run it by hand with an MCP release's tag (mcp-v<version>) to build and publish that release
 # again, for example after a failed upload or publish. Pick that tag under "Use workflow
@@ -164,10 +166,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.build.outputs.tag }}
-          VERSION: ${{ needs.build.outputs.version }}
         run: |
           set -euo pipefail
-          name="tinify-mcp-$VERSION.mcpb"
+          name=tinify-mcp.mcpb
           # Only a fully uploaded asset is kept. A failed upload can leave the asset behind
           # in another state ("starter"): that one is deleted and uploaded again. Empty if
           # there is none.
@@ -180,6 +181,47 @@ jobs:
           # published. Never as the latest release, which the README's download links use:
           # those are the CLI's binaries.
           gh release edit "$TAG" --draft=false --latest=false
+
+  # GitHub's /releases/latest is the CLI's, so the MCP server has its own fixed link: the
+  # mcp-latest release holds the newest release's .mcpb, for the README and tinypng.com to
+  # link to. One run at a time, whatever the tag, so a run for an older release can't
+  # replace a newer one's: it finds the newer release published and leaves mcp-latest alone.
+  mcp-latest:
+    needs: [build, github-release]
+    if: ${{ !cancelled() && needs.github-release.result == 'success' }}
+    concurrency:
+      group: mcp-latest
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Replace the mcp-latest release with this release's .mcpb, if it's the newest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.build.outputs.tag }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          # $TAG is added to the list: GitHub's can lag behind a release just published.
+          published=$(gh release list --limit 1000 --exclude-drafts --json tagName --jq '.[].tagName | select(startswith("mcp-v"))')
+          newest=$(printf '%s\n' "$published" "$TAG" | sort -V | tail -n 1)
+          if [ "$newest" != "$TAG" ]; then
+            echo "$TAG is older than $newest: mcp-latest stays as it is"
+            exit 0
+          fi
+          # The file the release has, not this run's build: a second run packs other bytes.
+          gh release download "$TAG" --pattern tinify-mcp.mcpb
+          # The release's commit. On a manual run GITHUB_SHA is whatever "Use workflow
+          # from" names.
+          sha=$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)
+          # There's none on the first run. If the create fails, the link is gone until this
+          # workflow is run again with this tag.
+          gh release delete mcp-latest --cleanup-tag --yes || true
+          gh release create mcp-latest tinify-mcp.mcpb \
+            --latest=false --target "$sha" --title "mcp: latest ($VERSION)" \
+            --notes "The Claude desktop extension of the newest MCP server release, [$TAG](https://github.com/$GH_REPO/releases/tag/$TAG), under a link that stays the same: https://github.com/$GH_REPO/releases/download/mcp-latest/tinify-mcp.mcpb"
 
   npm:
     needs: build
