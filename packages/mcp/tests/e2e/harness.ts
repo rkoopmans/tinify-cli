@@ -55,10 +55,10 @@ export function builtServer(build: Build = "npm"): string {
   return result;
 }
 
-/** The packed Claude desktop extension, `dist/tinify-mcp-<version>.mcpb`, built if need be. */
+/** The packed Claude desktop extension, `dist/tinify-mcp.mcpb`, built if need be. */
 export function builtMcpb(): string {
   builtServer("mcpb");
-  return join(ROOT, "dist", `tinify-mcp-${pkg.version}.mcpb`);
+  return join(ROOT, "dist", "tinify-mcp.mcpb");
 }
 
 /**

@@ -1,0 +1,37 @@
+{
+  "name": "tinify",
+  "displayName": "Tinify",
+  "version": "1.0.0",
+  "description": "Compress, convert and resize PNG, JPEG, WebP and AVIF images with Tinify, the API behind TinyPNG.",
+  "author": {
+    "name": "Tinify",
+    "url": "https://tinify.com"
+  },
+  "homepage": "https://tinypng.com/developers",
+  "repository": "https://github.com/tinify/tinify-tools",
+  "license": "MIT",
+  "keywords": ["images", "compression", "tinypng", "tinify", "webp", "avif"],
+  "network": {
+    "hosts": ["api.tinify.com", "registry.npmjs.org"]
+  },
+  "mcpServers": {
+    "tinify": {
+      "command": "npx",
+      "args": ["-y", "@tinify/mcp"],
+      "env": {
+        "TINIFY_API_KEY": "${user_config.api_key}",
+        "TINIFY_MCP_WAIT_SECONDS": "3600"
+      }
+    }
+  },
+  "userConfig": {
+    "api_key": {
+      "type": "string",
+      "title": "Tinify API key",
+      "description": "Your Tinify API key, from https://tinypng.com/developers. Leave it empty if you saved one with the Tinify CLI (tinify config --key=...).",
+      "sensitive": true,
+      "required": false,
+      "default": ""
+    }
+  }
+}

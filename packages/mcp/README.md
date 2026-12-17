@@ -24,6 +24,18 @@ The examples use `npx -y @tinify/mcp`, which downloads the server the first time
 
 ### Claude Code
 
+The easiest way is the plugin, which asks for your key when you enable it. Leave the key
+empty if you have saved one with the Tinify CLI. In Claude Code, run:
+
+```text
+/plugin install tinify --marketplace tinify/tinify-tools
+```
+
+On Claude Code older than 2.1.275, run `/plugin marketplace add tinify/tinify-tools` and then
+`/plugin install tinify@tinify`.
+
+Or add the server yourself:
+
 ```bash
 claude mcp add tinify --env TINIFY_API_KEY=YOUR_API_KEY --transport stdio -- npx -y @tinify/mcp
 ```
@@ -51,9 +63,7 @@ instead (see above).
 
 The easiest way is the extension, which has everything inside it and asks for your key:
 
-1. On the [releases page](https://github.com/tinify/tinify-tools/releases), find the newest
-   release whose tag starts with `mcp-v` (the one marked Latest is the CLI's), and download
-   its `tinify-mcp-<version>.mcpb`.
+1. Download [tinify-mcp.mcpb](https://github.com/tinify/tinify-tools/releases/download/mcp-latest/tinify-mcp.mcpb).
 2. In Claude desktop, open **Settings > Extensions > Advanced settings** and click
    **Install Extension...** (in newer versions, **Settings > Desktop app > Extensions >
    Manage**), then choose the file.
@@ -84,7 +94,12 @@ On Windows, if the server fails to start, run `npx` through `cmd`:
 
 ### Cursor
 
-Add this to `~/.cursor/mcp.json` (all projects) or `.cursor/mcp.json` (one project), using
+[![Add to Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/en/install-mcp?name=tinify&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIkB0aW5pZnkvbWNwIl0sImVudiI6eyJUSU5JRllfQVBJX0tFWSI6IllPVVJfQVBJX0tFWSJ9fQ%3D%3D)
+
+The button opens Cursor with the server filled in: replace `YOUR_API_KEY` there before you
+install it.
+
+Or add this to `~/.cursor/mcp.json` (all projects) or `.cursor/mcp.json` (one project), using
 the same `cmd /c` form on Windows:
 
 ```json
@@ -118,8 +133,11 @@ TINIFY_API_KEY = "YOUR_API_KEY"
 
 ### VS Code
 
-Run **MCP: Open User Configuration** (or use `.vscode/mcp.json` in a workspace) and add the
-server. VS Code asks for the key when the server first starts and stores it securely:
+[![Install in VS Code](https://img.shields.io/badge/VS_Code-Install_Server-0098FF?style=flat-square&logo=visualstudiocode&logoColor=white)](https://vscode.dev/redirect?url=vscode%3Amcp%2Finstall%3F%257B%2522name%2522%253A%2522tinify%2522%252C%2522inputs%2522%253A%255B%257B%2522type%2522%253A%2522promptString%2522%252C%2522id%2522%253A%2522tinify-api-key%2522%252C%2522description%2522%253A%2522Tinify%2520API%2520key%2522%252C%2522password%2522%253Atrue%257D%255D%252C%2522type%2522%253A%2522stdio%2522%252C%2522command%2522%253A%2522npx%2522%252C%2522args%2522%253A%255B%2522-y%2522%252C%2522%2540tinify%252Fmcp%2522%255D%252C%2522env%2522%253A%257B%2522TINIFY_API_KEY%2522%253A%2522%2524%257Binput%253Atinify-api-key%257D%2522%257D%257D)
+
+Or run **MCP: Open User Configuration** (or use `.vscode/mcp.json` in a workspace) and add the
+server. Either way, VS Code asks for the key when the server first starts and stores it
+securely:
 
 ```json
 {

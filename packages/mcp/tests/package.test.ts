@@ -1,7 +1,8 @@
 /**
  * The files that name the package must agree: package.json (npm), manifest.json (the
- * Claude desktop extension) and server.json (the MCP Registry). A release bumps the
- * version in all of them, so a mismatch here is a missed bump.
+ * Claude desktop extension), server.json (the MCP Registry) and the Claude Code plugin's
+ * plugin.json. A release bumps the version in all of them, so a mismatch here is a missed
+ * bump.
  */
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -15,11 +16,13 @@ const read = (name: string) =>
   JSON.parse(readFileSync(join(import.meta.dir, "..", name), "utf8")) as Record<string, any>;
 const manifest = read("manifest.json");
 const server = read("server.json");
+const plugin = read("claude-plugin/.claude-plugin/plugin.json");
 
 test("manifest.json, server.json and package.json agree on version and name", () => {
   expect(manifest.version).toBe(pkg.version);
   expect(server.version).toBe(pkg.version);
   expect(server.packages[0].version).toBe(pkg.version);
+  expect(plugin.version).toBe(pkg.version);
   expect(server.packages[0].identifier).toBe(pkg.name);
   expect(server.repository.subfolder).toBe(pkg.repository.directory);
   // The desktop extension runs on the Node versions the npm package supports.
